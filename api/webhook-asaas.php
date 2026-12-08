@@ -90,9 +90,14 @@ try {
     }
     
     if ( $new_status !== null ) {
-        // Atualiza o banco de dados
-        $stmt = $db->prepare( "UPDATE licenses SET status = ? WHERE id = ?" );
-        $stmt->execute( [ $new_status, $license['id'] ] );
+        if ( $new_status === 'ACTIVE' ) {
+            $pay_ref = $data['payment']['id'] ?? $subscription_id ?? $data['id'] ?? '';
+            activate_license_record( $db, $license, (string) $pay_ref );
+        } else {
+            // Atualiza o banco de dados
+            $stmt = $db->prepare( "UPDATE licenses SET status = ? WHERE id = ?" );
+            $stmt->execute( [ $new_status, $license['id'] ] );
+        }
         
         // Limpar o cache de ativação dos domínios vinculados se a licença foi inativada
         if ( $new_status !== 'ACTIVE' ) {

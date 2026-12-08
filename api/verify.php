@@ -34,16 +34,7 @@ try {
     $db = get_db_connection();
 
     // 1. Buscar licença no banco (insensível a traços, espaços e case)
-    $clean_key = preg_replace( '/[^A-Za-z0-9]/', '', $license_key );
-    $stmt = $db->prepare( "SELECT * FROM licenses WHERE UPPER(REPLACE(REPLACE(TRIM(license_key), '-', ''), ' ', '')) = UPPER(?) LIMIT 1" );
-    $stmt->execute( [ $clean_key ] );
-    $license = $stmt->fetch();
-
-    if ( ! $license ) {
-        $stmt = $db->prepare( "SELECT * FROM licenses WHERE UPPER(TRIM(license_key)) = UPPER(TRIM(?)) LIMIT 1" );
-        $stmt->execute( [ $license_key ] );
-        $license = $stmt->fetch();
-    }
+    $license = find_license_by_key( $db, $license_key );
 
     if ( ! $license ) {
         http_response_code( 404 );
@@ -51,20 +42,8 @@ try {
         exit;
     }
     
-    // 2. Verificar status da licença
-    if ( $license['status'] !== 'ACTIVE' ) {
-        // Se for licença gerada pela SyncPay pendente, checa em tempo real
-        $sp_ref = $license['gateway_reference_id'] ?? $license['asaas_subscription_id'] ?? '';
-        $sp_ref = preg_replace( '/^SP-/', '', $sp_ref );
-        if ( ( ( $license['gateway'] ?? '' ) === 'syncpay' || str_starts_with( $license['asaas_subscription_id'] ?? '', 'SP-' ) ) && ! empty( $sp_ref ) ) {
-            require_once __DIR__ . '/../syncpay.php';
-            $sp_status = SyncPayClient::check_transaction_status( $sp_ref );
-            if ( $sp_status === 'PAID' ) {
-                $db->prepare( "UPDATE licenses SET status = 'ACTIVE' WHERE id = ?" )->execute( [ $license['id'] ] );
-                $license['status'] = 'ACTIVE';
-            }
-        }
-    }
+    // 2. Sincronizar pagamento pendente e validar expiração
+    sync_and_validate_license( $db, $license );
 
     if ( $license['status'] !== 'ACTIVE' ) {
         http_response_code( 403 );

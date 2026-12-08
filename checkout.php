@@ -7,6 +7,7 @@
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/syncpay.php';
+require_once __DIR__ . '/mercadopago.php';
 
 // Definir esc_html caso não exista (função do WordPress não disponível em contexto standalone)
 if ( ! function_exists( 'esc_html' ) ) {
@@ -15,9 +16,53 @@ if ( ! function_exists( 'esc_html' ) ) {
     }
 }
 
-$active_gateway = get_setting( 'active_gateway', 'asaas' );
-$api_key        = get_setting( 'asaas_api_key', '' );
-$env            = get_setting( 'asaas_environment', 'sandbox' );
+/**
+ * Cria ou atualiza a licença gerada no checkout preservando renovações e validade.
+ */
+function save_checkout_license(
+    PDO $db,
+    string $renewal_key,
+    string $pregenerated_key,
+    string $email,
+    string $initial_status,
+    string $gateway,
+    string $gateway_ref,
+    string $customer_id,
+    string $sub_ref,
+    int $duration_days,
+    ?string $credit_ref = null
+): string {
+    $existing_lic = ! empty( $renewal_key ) ? find_license_by_key( $db, $renewal_key ) : null;
+
+    if ( $existing_lic ) {
+        $final_key     = $existing_lic['license_key'];
+        $keep_active   = ( $existing_lic['status'] === 'ACTIVE' && ! is_license_expired( $existing_lic ) && $initial_status !== 'ACTIVE' );
+        $target_status = $keep_active ? 'ACTIVE' : $initial_status;
+
+        $stmt = $db->prepare( "UPDATE licenses SET status = ?, duration_days = ?, gateway = ?, gateway_reference_id = ?, asaas_customer_id = ?, asaas_subscription_id = ? WHERE id = ?" );
+        $stmt->execute( [ $target_status, $duration_days, $gateway, $gateway_ref, $customer_id ?: null, $sub_ref, $existing_lic['id'] ] );
+
+        if ( $initial_status === 'ACTIVE' ) {
+            $existing_lic['duration_days'] = $duration_days;
+            activate_license_record( $db, $existing_lic, (string) ( $credit_ref ?: $sub_ref ), $duration_days );
+        }
+        return $final_key;
+    }
+
+    $final_key  = $pregenerated_key ?: ( 'WPAIP-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) );
+    $expires_at = ( $initial_status === 'ACTIVE' && $duration_days > 0 ) ? compute_next_expires_at( null, $duration_days ) : null;
+    $credited   = ( $initial_status === 'ACTIVE' ) ? ( $credit_ref ?: $sub_ref ) : null;
+
+    $stmt = $db->prepare( "INSERT INTO licenses (license_key, client_email, status, duration_days, expires_at, gateway, gateway_reference_id, asaas_customer_id, asaas_subscription_id, last_credited_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" );
+    $stmt->execute( [ $final_key, $email, $initial_status, $duration_days, $expires_at, $gateway, $gateway_ref, $customer_id ?: null, $sub_ref, $credited ] );
+    return $final_key;
+}
+
+$active_gateway  = get_setting( 'active_gateway', 'asaas' );
+$api_key         = get_setting( 'asaas_api_key', '' );
+$env             = get_setting( 'asaas_environment', 'sandbox' );
+$mp_public_key   = trim( get_setting( 'mercadopago_public_key', '' ) );
+$mp_access_token = trim( get_setting( 'mercadopago_access_token', '' ) );
 
 // Processar Requisição AJAX / POST
 if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POST['action'] === 'process_checkout' ) {
@@ -36,17 +81,117 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
         exit;
     }
 
-    $db        = get_db_connection();
-    $amount    = 49.90;
-    $plan_desc = 'Licença WP AI Publisher';
+    $db            = get_db_connection();
+    $amount        = 49.90;
+    $duration_days = 30;
+    $plan_desc     = 'Licença WP AI Publisher';
 
     if ( $plan_id > 0 ) {
         $stmt = $db->prepare( "SELECT * FROM plans WHERE id = ? LIMIT 1" );
         $stmt->execute( [ $plan_id ] );
         $selected_plan = $stmt->fetch();
         if ( $selected_plan ) {
-            $amount    = (float) $selected_plan['price'];
-            $plan_desc = 'Licença WP AI Publisher - ' . $selected_plan['name'];
+            $amount        = (float) $selected_plan['price'];
+            $duration_days = max( 1, (int) ( $selected_plan['duration_days'] ?? 30 ) );
+            $plan_desc     = 'Licença WP AI Publisher - ' . $selected_plan['name'];
+        }
+    }
+
+    $generated_key = ! empty( $renewal_key )
+        ? $renewal_key
+        : ( 'WPAIP-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) );
+
+    // ── Fluxo Gateway: Mercado Pago ───────────────────────────────────────────
+    if ( $active_gateway === 'mercadopago' ) {
+        if ( empty( $mp_access_token ) ) {
+            echo json_encode( [ 'success' => false, 'message' => 'Mercado Pago não configurado. Verifique as credenciais no painel.' ] );
+            exit;
+        }
+
+        $device_id = trim( $_POST['mp_device_id'] ?? '' );
+
+        if ( $payment_method === 'PIX' ) {
+            $mp_pix = MercadoPagoClient::create_pix_payment( [
+                'amount'             => $amount,
+                'name'               => $name,
+                'cpf'                => $cpfCnpj,
+                'email'              => $email,
+                'description'        => $plan_desc,
+                'external_reference' => $generated_key,
+                'device_id'          => $device_id,
+            ] );
+
+            if ( ! $mp_pix['success'] ) {
+                echo json_encode( [ 'success' => false, 'message' => $mp_pix['message'] ] );
+                exit;
+            }
+
+            $charge_id         = (string) $mp_pix['payment_id'];
+            $payment_id        = 'MP-PAY-' . $charge_id;
+            $final_license_key = save_checkout_license( $db, $renewal_key, $generated_key, $email, 'PENDING', 'mercadopago', $charge_id, '', $payment_id, $duration_days );
+
+            $qr_url = empty( $mp_pix['qr_base64'] )
+                ? ( 'https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=' . urlencode( $mp_pix['qr_code'] ) )
+                : '';
+
+            echo json_encode( [
+                'success'        => true,
+                'gateway'        => 'mercadopago',
+                'license_key'    => null,
+                'status'         => 'PENDING',
+                'payment_method' => 'PIX',
+                'payment_id'     => $payment_id,
+                'is_renewal'     => ! empty( $renewal_key ),
+                'pix'            => [
+                    'payload'      => $mp_pix['qr_code'],
+                    'encodedImage' => $mp_pix['qr_base64'],
+                    'qrCodeUrl'    => $qr_url,
+                ],
+                'message'        => 'Cobrança PIX Mercado Pago gerada. Aguardando confirmação do pagamento...',
+            ] );
+            exit;
+
+        } elseif ( $payment_method === 'CREDIT_CARD' ) {
+            $card_token = trim( $_POST['mp_card_token'] ?? '' );
+            if ( empty( $card_token ) ) {
+                echo json_encode( [ 'success' => false, 'message' => 'Não foi possível tokenizar os dados do cartão no navegador. Verifique os campos e tente novamente.' ] );
+                exit;
+            }
+
+            $is_https         = ( ! empty( $_SERVER['HTTPS'] ) && $_SERVER['HTTPS'] !== 'off' ) || ( ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) === 'https' );
+            $current_page_url = ( $is_https ? 'https' : 'http' ) . '://' . ( $_SERVER['HTTP_HOST'] ?? 'localhost' ) . ( $_SERVER['REQUEST_URI'] ?? '/checkout.php' );
+
+            $sub_res = MercadoPagoClient::create_subscription( [
+                'amount'             => $amount,
+                'duration_days'      => $duration_days,
+                'email'              => $email,
+                'card_token'         => $card_token,
+                'description'        => $plan_desc,
+                'external_reference' => $generated_key,
+                'back_url'           => $current_page_url,
+                'device_id'          => $device_id,
+            ] );
+
+            if ( ! $sub_res['success'] ) {
+                echo json_encode( [ 'success' => false, 'message' => $sub_res['message'] ] );
+                exit;
+            }
+
+            $sub_id            = (string) $sub_res['subscription_id'];
+            $payment_id        = 'MP-SUB-' . $sub_id;
+            $final_license_key = save_checkout_license( $db, $renewal_key, $generated_key, $email, 'ACTIVE', 'mercadopago', $sub_id, '', $payment_id, $duration_days, $payment_id );
+
+            echo json_encode( [
+                'success'        => true,
+                'gateway'        => 'mercadopago',
+                'license_key'    => $final_license_key,
+                'status'         => 'ACTIVE',
+                'payment_method' => 'CREDIT_CARD',
+                'payment_id'     => $payment_id,
+                'is_renewal'     => ! empty( $renewal_key ),
+                'message'        => 'Assinatura autorizada! Sua licença foi liberada.',
+            ] );
+            exit;
         }
     }
 
@@ -73,26 +218,9 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
                 exit;
             }
 
-            $charge_id  = (string) $pix_res['identifier'];
-            $payment_id = 'SP-' . $charge_id;
-            $final_license_key = '';
-
-            if ( ! empty( $renewal_key ) ) {
-                $stmt_check = $db->prepare( "SELECT * FROM licenses WHERE license_key = ? LIMIT 1" );
-                $stmt_check->execute( [ $renewal_key ] );
-                $existing_lic = $stmt_check->fetch();
-                if ( $existing_lic ) {
-                    $final_license_key = $existing_lic['license_key'];
-                    $stmt = $db->prepare( "UPDATE licenses SET status = 'PENDING', gateway = 'syncpay', gateway_reference_id = ?, asaas_subscription_id = ? WHERE license_key = ?" );
-                    $stmt->execute( [ $charge_id, $payment_id, $final_license_key ] );
-                }
-            }
-
-            if ( empty( $final_license_key ) ) {
-                $final_license_key = 'WPAIP-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) );
-                $stmt = $db->prepare( "INSERT INTO licenses (license_key, client_email, status, gateway, gateway_reference_id, asaas_subscription_id) VALUES (?, ?, 'PENDING', 'syncpay', ?, ?)" );
-                $stmt->execute( [ $final_license_key, $email, $charge_id, $payment_id ] );
-            }
+            $charge_id         = (string) $pix_res['identifier'];
+            $payment_id        = 'SP-' . $charge_id;
+            $final_license_key = save_checkout_license( $db, $renewal_key, $generated_key, $email, 'PENDING', 'syncpay', $charge_id, '', $payment_id, $duration_days );
 
             echo json_encode( [
                 'success'        => true,
@@ -198,28 +326,11 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
                 exit;
             }
 
-            $charge_id      = (string) $charge_res['transaction_id'];
-            $payment_id     = 'SP-' . $charge_id;
-            $status_imm     = SyncPayClient::check_transaction_status( $charge_id );
-            $initial_status = ( $status_imm === 'PAID' ) ? 'ACTIVE' : 'PENDING';
-            $final_license_key = '';
-
-            if ( ! empty( $renewal_key ) ) {
-                $stmt_check = $db->prepare( "SELECT * FROM licenses WHERE license_key = ? LIMIT 1" );
-                $stmt_check->execute( [ $renewal_key ] );
-                $existing_lic = $stmt_check->fetch();
-                if ( $existing_lic ) {
-                    $final_license_key = $existing_lic['license_key'];
-                    $stmt = $db->prepare( "UPDATE licenses SET status = ?, gateway = 'syncpay', gateway_reference_id = ?, asaas_subscription_id = ? WHERE license_key = ?" );
-                    $stmt->execute( [ $initial_status, $charge_id, $payment_id, $final_license_key ] );
-                }
-            }
-
-            if ( empty( $final_license_key ) ) {
-                $final_license_key = 'WPAIP-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) );
-                $stmt = $db->prepare( "INSERT INTO licenses (license_key, client_email, status, gateway, gateway_reference_id, asaas_subscription_id) VALUES (?, ?, ?, 'syncpay', ?, ?)" );
-                $stmt->execute( [ $final_license_key, $email, $initial_status, $charge_id, $payment_id ] );
-            }
+            $charge_id         = (string) $charge_res['transaction_id'];
+            $payment_id        = 'SP-' . $charge_id;
+            $status_imm        = SyncPayClient::check_transaction_status( $charge_id );
+            $initial_status    = ( $status_imm === 'PAID' ) ? 'ACTIVE' : 'PENDING';
+            $final_license_key = save_checkout_license( $db, $renewal_key, $generated_key, $email, $initial_status, 'syncpay', $charge_id, '', $payment_id, $duration_days, $payment_id );
 
             $show_key = ( $initial_status === 'ACTIVE' );
 
@@ -336,36 +447,11 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
     $initial_status = ( $payment_method === 'CREDIT_CARD' && ( $pay_res['data']['status'] ?? '' ) === 'RECEIVED' ) ? 'ACTIVE' : 'SUSPENDED';
 
     // 3. Processar Chave de Licença (Renovação vs Nova Licença)
-    $final_license_key = '';
-
-    if ( ! empty( $renewal_key ) ) {
-        // Verificar se a licença informada existe no banco
-        $stmt_check = $db->prepare( "SELECT * FROM licenses WHERE license_key = ? LIMIT 1" );
-        $stmt_check->execute( [ $renewal_key ] );
-        $existing_lic = $stmt_check->fetch();
-
-        if ( $existing_lic ) {
-            $final_license_key = $existing_lic['license_key'];
-            try {
-                $stmt = $db->prepare( "UPDATE licenses SET status = ?, asaas_customer_id = ?, asaas_subscription_id = ? WHERE license_key = ?" );
-                $stmt->execute( [ $initial_status, $customer_id, $payment_id, $final_license_key ] );
-            } catch ( Exception $e ) {
-                echo json_encode( [ 'success' => false, 'message' => 'Erro ao renovar licença: ' . $e->getMessage() ] );
-                exit;
-            }
-        }
-    }
-
-    if ( empty( $final_license_key ) ) {
-        // Criar Nova Licença
-        $final_license_key = 'WPAIP-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) ) . '-' . strtoupper( bin2hex( random_bytes( 4 ) ) );
-        try {
-            $stmt = $db->prepare( "INSERT INTO licenses (license_key, client_email, status, asaas_customer_id, asaas_subscription_id) VALUES (?, ?, ?, ?, ?)" );
-            $stmt->execute( [ $final_license_key, $email, $initial_status, $customer_id, $payment_id ] );
-        } catch ( Exception $e ) {
-            echo json_encode( [ 'success' => false, 'message' => 'Erro ao criar nova licença: ' . $e->getMessage() ] );
-            exit;
-        }
+    try {
+        $final_license_key = save_checkout_license( $db, $renewal_key, $generated_key, $email, $initial_status, 'asaas', $payment_id, $customer_id, $payment_id, $duration_days, $payment_id );
+    } catch ( Exception $e ) {
+        echo json_encode( [ 'success' => false, 'message' => 'Erro ao salvar licença: ' . $e->getMessage() ] );
+        exit;
     }
 
     // 4. Se PIX, buscar dados do QR Code
@@ -408,6 +494,33 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
         exit;
     }
 
+    // Se for pagamento gerado pelo Mercado Pago (identificador MP-PAY-...)
+    if ( str_starts_with( $payment_id_check, 'MP-PAY-' ) ) {
+        $mp_pay_id = substr( $payment_id_check, 7 );
+        $mp_status = MercadoPagoClient::check_payment_status( $mp_pay_id );
+        $confirmed = ( $mp_status === 'PAID' );
+        $license_key_output = null;
+
+        if ( $confirmed ) {
+            $db   = get_db_connection();
+            $stmt = $db->prepare( "SELECT * FROM licenses WHERE gateway_reference_id = ? OR asaas_subscription_id = ? LIMIT 1" );
+            $stmt->execute( [ $mp_pay_id, $payment_id_check ] );
+            $lic = $stmt->fetch();
+            if ( $lic ) {
+                activate_license_record( $db, $lic, $payment_id_check );
+                $license_key_output = $lic['license_key'];
+            }
+        }
+
+        echo json_encode( [
+            'success'     => true,
+            'confirmed'   => $confirmed,
+            'status'      => $mp_status,
+            'license_key' => $license_key_output,
+        ] );
+        exit;
+    }
+
     // Se for pagamento gerado pela SyncPay (identificador SP-...)
     if ( str_starts_with( $payment_id_check, 'SP-' ) ) {
         $sp_id     = substr( $payment_id_check, 3 );
@@ -417,13 +530,13 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
 
         if ( $confirmed ) {
             $db   = get_db_connection();
-            $stmt = $db->prepare( "UPDATE licenses SET status = 'ACTIVE' WHERE (gateway_reference_id = ? OR asaas_subscription_id = ?) AND status != 'ACTIVE'" );
+            $stmt = $db->prepare( "SELECT * FROM licenses WHERE gateway_reference_id = ? OR asaas_subscription_id = ? LIMIT 1" );
             $stmt->execute( [ $sp_id, $payment_id_check ] );
-
-            $stmt2 = $db->prepare( "SELECT license_key FROM licenses WHERE (gateway_reference_id = ? OR asaas_subscription_id = ?) LIMIT 1" );
-            $stmt2->execute( [ $sp_id, $payment_id_check ] );
-            $lic  = $stmt2->fetch();
-            $license_key_output = $lic ? $lic['license_key'] : null;
+            $lic = $stmt->fetch();
+            if ( $lic ) {
+                activate_license_record( $db, $lic, $payment_id_check );
+                $license_key_output = $lic['license_key'];
+            }
         }
 
         echo json_encode( [
@@ -479,15 +592,14 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
 
     if ( $confirmed ) {
         // Ativar licença no banco
-        $db = get_db_connection();
-        $stmt = $db->prepare( "UPDATE licenses SET status = 'ACTIVE' WHERE asaas_subscription_id = ? AND status != 'ACTIVE'" );
+        $db   = get_db_connection();
+        $stmt = $db->prepare( "SELECT * FROM licenses WHERE asaas_subscription_id = ? LIMIT 1" );
         $stmt->execute( [ $payment_id_check ] );
-
-        // Buscar a chave
-        $stmt2 = $db->prepare( "SELECT license_key FROM licenses WHERE asaas_subscription_id = ? LIMIT 1" );
-        $stmt2->execute( [ $payment_id_check ] );
-        $lic = $stmt2->fetch();
-        $license_key_output = $lic ? $lic['license_key'] : null;
+        $lic = $stmt->fetch();
+        if ( $lic ) {
+            activate_license_record( $db, $lic, $payment_id_check );
+            $license_key_output = $lic['license_key'];
+        }
     }
 
     echo json_encode( [
@@ -533,6 +645,10 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <?php if ( $active_gateway === 'mercadopago' ): ?>
+        <script src="https://sdk.mercadopago.com/js/v2"></script>
+        <script src="https://www.mercadopago.com/v2/security.js" view="checkout"></script>
+    <?php endif; ?>
     <style>
         :root {
             --bg-color: #0d0b14;
@@ -674,6 +790,8 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
         .key-display { background: #110d21; border: 2px dashed var(--accent); padding: 18px; border-radius: 10px; font-family: monospace; font-size: 18px; font-weight: bold; color: #a78bfa; margin: 20px 0; word-break: break-all; }
         .btn-copy { background: #2e264d; border: 1px solid var(--border-color); color: #fff; padding: 10px 20px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; }
         .pix-qr { width: 200px; height: 200px; margin: 15px auto; border-radius: 10px; background: #fff; padding: 10px; }
+        .mp-field-box { width: 100%; height: 46px; padding: 0 14px; background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 8px; display: flex; align-items: center; }
+        .mp-field-box iframe { width: 100% !important; height: 100% !important; }
     </style>
 </head>
 <body>
@@ -698,7 +816,8 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
             </ul>
         </div>
         <div style="font-size: 11px; color: var(--text-sub); margin-top: 30px;">
-            Pagamento 100% seguro via <?php echo ( $active_gateway === 'syncpay' ) ? 'SyncPay' : 'Asaas'; ?>.
+            <?php $gw_checkout_label = [ 'mercadopago' => 'Mercado Pago', 'syncpay' => 'SyncPay', 'asaas' => 'Asaas' ][ $active_gateway ] ?? 'Asaas'; ?>
+            Pagamento 100% seguro via <?php echo $gw_checkout_label; ?>.
         </div>
     </div>
 
@@ -779,28 +898,54 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                 <input type="hidden" id="payment_method" name="payment_method" value="PIX">
 
                 <div id="card-fields" style="display: none;">
-                    <div class="form-group">
-                        <label for="card_number">Número do Cartão</label>
-                        <input type="text" id="card_number" name="card_number" placeholder="0000 0000 0000 0000" inputmode="numeric" autocomplete="cc-number" maxlength="19">
-                    </div>
-                    <div class="form-group">
-                        <label for="card_holder">Nome no Cartão</label>
-                        <input type="text" id="card_holder" name="card_holder" placeholder="Como impresso no cartão" autocomplete="cc-name">
-                    </div>
-                    <div style="display: flex; gap: 10px;">
-                        <div class="form-group" style="flex:1;">
-                            <label for="card_month">Mês (MM)</label>
-                            <input type="text" id="card_month" name="card_month" placeholder="12" inputmode="numeric" autocomplete="cc-exp-month" maxlength="2">
+                    <?php if ( $active_gateway === 'mercadopago' ): ?>
+                        <input type="hidden" id="mp_card_token" name="mp_card_token" value="">
+                        <input type="hidden" id="mp_device_id" name="mp_device_id" value="">
+                        <div class="form-group">
+                            <label>Número do Cartão</label>
+                            <div id="mp-cardNumber" class="mp-field-box"></div>
                         </div>
-                        <div class="form-group" style="flex:1;">
-                            <label for="card_year">Ano (AAAA)</label>
-                            <input type="text" id="card_year" name="card_year" placeholder="2028" inputmode="numeric" autocomplete="cc-exp-year" maxlength="4">
+                        <div class="form-group">
+                            <label for="card_holder">Nome no Cartão</label>
+                            <input type="text" id="card_holder" name="card_holder" placeholder="Como impresso no cartão" autocomplete="cc-name">
                         </div>
-                        <div class="form-group" style="flex:1;">
-                            <label for="card_cvv">CVV</label>
-                            <input type="text" id="card_cvv" name="card_cvv" placeholder="123" inputmode="numeric" autocomplete="cc-csc" maxlength="4">
+                        <div style="display: flex; gap: 10px;">
+                            <div class="form-group" style="flex:1;">
+                                <label>Validade (MM/AA)</label>
+                                <div id="mp-expirationDate" class="mp-field-box"></div>
+                            </div>
+                            <div class="form-group" style="flex:1;">
+                                <label>CVV</label>
+                                <div id="mp-securityCode" class="mp-field-box"></div>
+                            </div>
                         </div>
-                    </div>
+                        <p style="font-size: 12px; color: var(--text-sub); margin: -6px 0 16px 0;">
+                            Assinatura recorrente automática pelo Mercado Pago conforme o ciclo do plano escolhido.
+                        </p>
+                    <?php else: ?>
+                        <div class="form-group">
+                            <label for="card_number">Número do Cartão</label>
+                            <input type="text" id="card_number" name="card_number" placeholder="0000 0000 0000 0000" inputmode="numeric" autocomplete="cc-number" maxlength="19">
+                        </div>
+                        <div class="form-group">
+                            <label for="card_holder">Nome no Cartão</label>
+                            <input type="text" id="card_holder" name="card_holder" placeholder="Como impresso no cartão" autocomplete="cc-name">
+                        </div>
+                        <div style="display: flex; gap: 10px;">
+                            <div class="form-group" style="flex:1;">
+                                <label for="card_month">Mês (MM)</label>
+                                <input type="text" id="card_month" name="card_month" placeholder="12" inputmode="numeric" autocomplete="cc-exp-month" maxlength="2">
+                            </div>
+                            <div class="form-group" style="flex:1;">
+                                <label for="card_year">Ano (AAAA)</label>
+                                <input type="text" id="card_year" name="card_year" placeholder="2028" inputmode="numeric" autocomplete="cc-exp-year" maxlength="4">
+                            </div>
+                            <div class="form-group" style="flex:1;">
+                                <label for="card_cvv">CVV</label>
+                                <input type="text" id="card_cvv" name="card_cvv" placeholder="123" inputmode="numeric" autocomplete="cc-csc" maxlength="4">
+                            </div>
+                        </div>
+                    <?php endif; ?>
                 </div>
 
                 <button type="submit" id="btn-pay" class="btn-submit">
@@ -849,10 +994,43 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
 </style>
 
 <script>
-    const isRenewal = <?php echo $renewal_license ? 'true' : 'false'; ?>;
+    const isRenewal     = <?php echo $renewal_license ? 'true' : 'false'; ?>;
+    const activeGateway = <?php echo json_encode( $active_gateway ); ?>;
+    const mpPublicKey   = <?php echo json_encode( $mp_public_key ); ?>;
+    let mpInstance      = null;
+    let mpFieldsMounted = false;
     let pollingInterval = null;
-    let pollingAttempts  = 0;
-    const MAX_ATTEMPTS   = 72; // 72 x 5s = 6 minutos
+    let pollingAttempts = 0;
+    const MAX_ATTEMPTS  = 72; // 72 x 5s = 6 minutos
+
+    function mountMpFieldsOnce() {
+        if (activeGateway !== 'mercadopago' || mpFieldsMounted) return;
+        if (typeof MercadoPago === 'undefined' || !mpPublicKey) return;
+
+        mpInstance = new MercadoPago(mpPublicKey, { locale: 'pt-BR' });
+        const fieldStyle = {
+            fontFamily: 'Inter, sans-serif',
+            fontSize: '14px',
+            color: '#f8fafc',
+        };
+
+        mpInstance.fields.create('cardNumber', {
+            placeholder: '0000 0000 0000 0000',
+            style: fieldStyle,
+        }).mount('mp-cardNumber');
+
+        mpInstance.fields.create('expirationDate', {
+            placeholder: 'MM/AA',
+            style: fieldStyle,
+        }).mount('mp-expirationDate');
+
+        mpInstance.fields.create('securityCode', {
+            placeholder: 'CVV',
+            style: fieldStyle,
+        }).mount('mp-securityCode');
+
+        mpFieldsMounted = true;
+    }
 
     function selectPlanCard(card, planId, rawPrice) {
         document.querySelectorAll('.plan-card').forEach(c => c.classList.remove('selected'));
@@ -874,6 +1052,7 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
         } else {
             document.querySelectorAll('.tab-btn')[1].classList.add('active');
             document.getElementById('card-fields').style.display = 'block';
+            mountMpFieldsOnce();
         }
     }
 
@@ -909,13 +1088,64 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
         }, 5000);
     }
 
-    document.getElementById('checkout-form').addEventListener('submit', function(e) {
+    document.getElementById('checkout-form').addEventListener('submit', async function(e) {
         e.preventDefault();
         const btn        = document.getElementById('btn-pay');
         const alertError = document.getElementById('alert-error');
         alertError.style.display = 'none';
         btn.disabled = true;
         btn.innerText = 'Processando...';
+
+        if (activeGateway === 'mercadopago') {
+            const devEl = document.getElementById('mp_device_id');
+            if (devEl && typeof MP_DEVICE_SESSION_ID !== 'undefined') {
+                devEl.value = MP_DEVICE_SESSION_ID;
+            }
+
+            if (document.getElementById('payment_method').value === 'CREDIT_CARD') {
+                if (!mpInstance || !mpFieldsMounted) {
+                    btn.disabled = false;
+                    btn.innerText = isRenewal ? 'Renovar Licença' : 'Pagar';
+                    alertError.innerText = 'Public Key do Mercado Pago não configurada ou SDK não carregado.';
+                    alertError.style.display = 'block';
+                    return;
+                }
+
+                const holderName = (document.getElementById('card_holder')?.value || '').trim();
+                const docNum     = (document.getElementById('cpfCnpj')?.value || '').replace(/\D/g, '');
+                if (!holderName || !docNum) {
+                    btn.disabled = false;
+                    btn.innerText = isRenewal ? 'Renovar Licença' : 'Pagar';
+                    alertError.innerText = 'Preencha o Nome no Cartão e o CPF/CNPJ.';
+                    alertError.style.display = 'block';
+                    return;
+                }
+
+                try {
+                    const tokenRes = await mpInstance.fields.createCardToken({
+                        cardholderName: holderName,
+                        identificationType: docNum.length > 11 ? 'CNPJ' : 'CPF',
+                        identificationNumber: docNum,
+                    });
+                    if (!tokenRes || !tokenRes.id) {
+                        throw new Error('Token do cartão não retornado.');
+                    }
+                    document.getElementById('mp_card_token').value = tokenRes.id;
+                } catch (mpErr) {
+                    btn.disabled = false;
+                    btn.innerText = isRenewal ? 'Renovar Licença' : 'Pagar';
+                    let mpMsg = 'Verifique os dados do cartão informados.';
+                    if (Array.isArray(mpErr) && mpErr[0]?.message) {
+                        mpMsg = mpErr[0].message;
+                    } else if (mpErr && mpErr.message) {
+                        mpMsg = mpErr.message;
+                    }
+                    alertError.innerText = 'Erro no cartão: ' + mpMsg;
+                    alertError.style.display = 'block';
+                    return;
+                }
+            }
+        }
 
         const formData = new FormData(this);
 
@@ -946,7 +1176,9 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
             if (data.pix) {
                 document.getElementById('pix-pending-area').style.display = 'block';
                 if (data.pix.encodedImage) {
-                    document.getElementById('pix-image').src = 'data:image/png;base64,' + data.pix.encodedImage;
+                    document.getElementById('pix-image').src = data.pix.encodedImage.startsWith('data:')
+                        ? data.pix.encodedImage
+                        : ('data:image/png;base64,' + data.pix.encodedImage);
                 } else if (data.pix.qrCodeUrl) {
                     document.getElementById('pix-image').src = data.pix.qrCodeUrl;
                 }

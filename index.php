@@ -8,6 +8,7 @@ session_start();
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/syncpay.php';
+require_once __DIR__ . '/mercadopago.php';
 
 // ── Autenticação Simples ──────────────────────────────────────────────────────
 $authenticated = isset( $_SESSION['logged_in'] ) && $_SESSION['logged_in'] === true;
@@ -295,9 +296,15 @@ if ( isset( $_GET['edit_plan'] ) ) {
 
 // ── Handlers de Configurações ─────────────────────────────────────────────────
 if ( isset( $_POST['save_active_gateway'] ) ) {
-    $active_gw = in_array( $_POST['active_gateway'] ?? '', [ 'asaas', 'syncpay' ] ) ? $_POST['active_gateway'] : 'asaas';
+    $selected  = $_POST['active_gateway'] ?? '';
+    $active_gw = in_array( $selected, [ 'asaas', 'syncpay', 'mercadopago' ], true ) ? $selected : 'asaas';
     set_setting( 'active_gateway', $active_gw );
-    $message = "Gateway de pagamento padrão alterado para: <strong>" . ( $active_gw === 'syncpay' ? 'SyncPay' : 'Asaas' ) . "</strong>";
+    $gw_labels = [
+        'asaas'       => 'Asaas',
+        'syncpay'     => 'SyncPay',
+        'mercadopago' => 'Mercado Pago',
+    ];
+    $message = "Gateway de pagamento padrão alterado para: <strong>" . $gw_labels[ $active_gw ] . "</strong>";
 }
 
 if ( isset( $_POST['save_asaas_settings'] ) ) {
@@ -329,6 +336,21 @@ if ( isset( $_POST['save_syncpay_settings'] ) ) {
         $message = "Configurações da SyncPay salvas com sucesso.";
     } catch ( Exception $e ) {
         $error = "Erro ao salvar SyncPay: " . $e->getMessage();
+    }
+}
+
+if ( isset( $_POST['save_mercadopago_settings'] ) ) {
+    $mp_pub    = trim( $_POST['mercadopago_public_key'] ?? '' );
+    $mp_token  = trim( $_POST['mercadopago_access_token'] ?? '' );
+    $mp_secret = trim( $_POST['mercadopago_webhook_secret'] ?? '' );
+
+    try {
+        set_setting( 'mercadopago_public_key', $mp_pub );
+        set_setting( 'mercadopago_access_token', $mp_token );
+        set_setting( 'mercadopago_webhook_secret', $mp_secret );
+        $message = "Configurações do Mercado Pago salvas com sucesso.";
+    } catch ( Exception $e ) {
+        $error = "Erro ao salvar Mercado Pago: " . $e->getMessage();
     }
 }
 
@@ -392,6 +414,22 @@ if ( ! empty( $sp_client_id ) && ! empty( $sp_client_sec ) ) {
     } else {
         $syncpay_status = 'Erro de Autenticação';
         $syncpay_class  = 'status-error';
+    }
+}
+
+// Testar Conexão Mercado Pago
+$mp_status       = 'Não configurado';
+$mp_class        = 'status-inactive';
+$mp_access_token = get_setting( 'mercadopago_access_token', '' );
+if ( ! empty( $mp_access_token ) ) {
+    $mp_conn = MercadoPagoClient::test_connection();
+    if ( $mp_conn['success'] ) {
+        $mp_nick   = $mp_conn['user']['nickname'] ?? $mp_conn['user']['email'] ?? 'Ativo';
+        $mp_status = 'Conectado (' . esc_html( (string) $mp_nick ) . ')';
+        $mp_class  = 'status-active';
+    } else {
+        $mp_status = 'Erro de Autenticação';
+        $mp_class  = 'status-error';
     }
 }
 
@@ -533,7 +571,7 @@ function esc_html( $str ) {
             <li class="nav-item <?php echo $view === 'settings' ? 'active' : ''; ?>">
                 <a href="index.php?view=settings">
                     <i data-lucide="sliders"></i>
-                    Configurações Asaas
+                    Gateways de Pagamento
                 </a>
             </li>
         </ul>
@@ -708,6 +746,10 @@ function esc_html( $str ) {
                         <input type="radio" name="active_gateway" value="syncpay" <?php echo $active_gateway === 'syncpay' ? 'checked' : ''; ?> style="width: auto;">
                         <strong>SyncPay</strong> (PIX Cash-In + Cartão Tokenizado + Webhooks)
                     </label>
+                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 15px;">
+                        <input type="radio" name="active_gateway" value="mercadopago" <?php echo $active_gateway === 'mercadopago' ? 'checked' : ''; ?> style="width: auto;">
+                        <strong>Mercado Pago</strong> (Assinatura Recorrente Cartão + PIX por Ciclo + Webhooks)
+                    </label>
                     <button type="submit" name="save_active_gateway" class="btn btn-primary" style="margin-left: auto;">
                         <i data-lucide="check"></i>
                         Definir Gateway Ativo
@@ -715,7 +757,7 @@ function esc_html( $str ) {
                 </form>
             </div>
 
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px;">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px;">
                 <!-- Card: Formulário Asaas -->
                 <div class="card" style="<?php echo $active_gateway === 'asaas' ? 'border: 1px solid rgba(124, 58, 237, 0.4);' : ''; ?>">
                     <div class="card-header">
@@ -790,14 +832,54 @@ function esc_html( $str ) {
                     </div>
                 </div>
 
+                <!-- Card: Formulário Mercado Pago -->
+                <div class="card" style="<?php echo $active_gateway === 'mercadopago' ? 'border: 1px solid rgba(124, 58, 237, 0.4);' : ''; ?>">
+                    <div class="card-header">
+                        <h2>
+                            <i data-lucide="shield-check" style="color: var(--accent);"></i>
+                            Integração Mercado Pago
+                        </h2>
+                        <span class="badge <?php echo $mp_class; ?>">
+                            <i data-lucide="activity" style="width: 14px; height: 14px;"></i>
+                            <?php echo $mp_status; ?>
+                        </span>
+                    </div>
+
+                    <form action="index.php?view=settings" method="POST">
+                        <div class="form-group">
+                            <label for="mercadopago_public_key">Public Key (Chave Pública)</label>
+                            <input type="text" name="mercadopago_public_key" id="mercadopago_public_key" value="<?php echo esc_html( get_setting( 'mercadopago_public_key' ) ); ?>" placeholder="APP_USR-... ou TEST-...">
+                        </div>
+                        <div class="form-group">
+                            <label for="mercadopago_access_token">Access Token (Token Privado)</label>
+                            <input type="password" name="mercadopago_access_token" id="mercadopago_access_token" value="<?php echo esc_html( get_setting( 'mercadopago_access_token' ) ); ?>" placeholder="APP_USR-... ou TEST-...">
+                        </div>
+                        <div class="form-group">
+                            <label for="mercadopago_webhook_secret">Assinatura Secreta do Webhook (Opcional)</label>
+                            <input type="password" name="mercadopago_webhook_secret" id="mercadopago_webhook_secret" value="<?php echo esc_html( get_setting( 'mercadopago_webhook_secret' ) ); ?>" placeholder="Chave secreta em Webhooks no painel MP">
+                        </div>
+                        <button type="submit" name="save_mercadopago_settings" class="btn btn-primary" style="width: 100%;">
+                            <i data-lucide="save"></i>
+                            Salvar Mercado Pago
+                        </button>
+                    </form>
+
+                    <div style="margin-top: 16px; padding: 12px; background: rgba(0,0,0,0.2); border-radius: 8px; font-size: 12px; color: var(--text-sub); word-break: break-all;">
+                        🔔 <strong>URL do Webhook Mercado Pago:</strong><br>
+                        <code><?php echo esc_html( MercadoPagoClient::get_default_webhook_url() ); ?></code><br>
+                        <span style="display:block; margin-top:6px;">Eventos: <code>payment</code>, <code>subscription_preapproval</code> e <code>subscription_authorized_payment</code></span>
+                    </div>
+                </div>
+
                 <!-- Card: Checkout Público -->
-                <div class="card" style="grid-column: span 2;">
+                <div class="card" style="grid-column: 1 / -1;">
                     <h2>
                         <i data-lucide="shopping-cart" style="color: var(--accent);"></i>
                         Checkout Público Integrado
                     </h2>
                     <p style="font-size: 14px; color: var(--text-sub); margin: 12px 0 20px 0;">
-                        Sua aplicação possui uma página de vendas/checkout pública pronta, adaptada para o gateway ativo (<strong><?php echo $active_gateway === 'syncpay' ? 'SyncPay' : 'Asaas'; ?></strong>).
+                        <?php $gw_active_label = [ 'asaas' => 'Asaas', 'syncpay' => 'SyncPay', 'mercadopago' => 'Mercado Pago' ][ $active_gateway ] ?? 'Asaas'; ?>
+                        Sua aplicação possui uma página de vendas/checkout pública pronta, adaptada para o gateway ativo (<strong><?php echo $gw_active_label; ?></strong>).
                     </p>
 
                     <?php $checkout_url = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? "https" : "http") . "://" . ($_SERVER['HTTP_HOST'] ?? 'localhost') . rtrim(dirname($_SERVER['REQUEST_URI'] ?? ''), '/\\') . "/checkout.php"; ?>
@@ -911,9 +993,10 @@ function esc_html( $str ) {
                                     <tr>
                                         <td>
                                             <span style="font-family: monospace; font-weight: 700; color: #c4b5fd;"><?php echo esc_html( $lic['license_key'] ); ?></span>
-                                            <?php if ( $lic['asaas_subscription_id'] ): ?>
+                                            <?php if ( ! empty( $lic['asaas_subscription_id'] ) ): ?>
+                                                <?php $gw_name = [ 'mercadopago' => 'Mercado Pago', 'syncpay' => 'SyncPay', 'asaas' => 'Asaas' ][ $lic['gateway'] ?? 'asaas' ] ?? 'Gateway'; ?>
                                                 <div style="font-size: 11px; color: var(--text-sub); margin-top: 4px; font-family: monospace;">
-                                                    Asaas: <?php echo esc_html( $lic['asaas_subscription_id'] ); ?>
+                                                    <?php echo esc_html( $gw_name ); ?>: <?php echo esc_html( $lic['asaas_subscription_id'] ); ?>
                                                 </div>
                                             <?php endif; ?>
                                         </td>
@@ -921,6 +1004,9 @@ function esc_html( $str ) {
                                             <div style="font-weight: 600; color: #fff;"><?php echo esc_html( $lic['client_email'] ); ?></div>
                                             <div style="font-size: 11px; color: var(--text-sub); margin-top: 2px;">
                                                 Gerada em: <?php echo date( 'd/m/Y H:i', strtotime( $lic['created_at'] ) ); ?>
+                                                <?php if ( ! empty( $lic['expires_at'] ) ): ?>
+                                                    · Validade: <strong style="color: <?php echo strtotime( $lic['expires_at'] ) < time() ? '#f87171' : '#34d399'; ?>;"><?php echo date( 'd/m/Y', strtotime( $lic['expires_at'] ) ); ?></strong>
+                                                <?php endif; ?>
                                             </div>
                                         </td>
                                         <td>
@@ -937,6 +1023,7 @@ function esc_html( $str ) {
                                                 <input type="hidden" name="license_id" value="<?php echo $lic['id']; ?>">
                                                 <select name="status" onchange="this.form.submit()" style="padding: 6px 10px; font-size: 12px; font-weight: 700; width: auto;">
                                                     <option value="ACTIVE" <?php selected( $lic['status'], 'ACTIVE' ); ?>>Ativo</option>
+                                                    <option value="PENDING" <?php selected( $lic['status'], 'PENDING' ); ?>>Pendente</option>
                                                     <option value="SUSPENDED" <?php selected( $lic['status'], 'SUSPENDED' ); ?>>Suspenso</option>
                                                     <option value="EXPIRED" <?php selected( $lic['status'], 'EXPIRED' ); ?>>Expirado</option>
                                                 </select>

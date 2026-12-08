@@ -109,8 +109,12 @@ try {
     }
 
     if ( $new_status !== null ) {
-        $up = $db->prepare( "UPDATE licenses SET status = ? WHERE id = ?" );
-        $up->execute( [ $new_status, $license['id'] ] );
+        if ( $new_status === 'ACTIVE' ) {
+            activate_license_record( $db, $license, 'SP-' . $transaction_id );
+        } else {
+            $up = $db->prepare( "UPDATE licenses SET status = ? WHERE id = ?" );
+            $up->execute( [ $new_status, $license['id'] ] );
+        }
 
         error_log( "Licença ID {$license['id']} atualizada para {$new_status} via webhook SyncPay (Transação: {$transaction_id}, Status original: {$raw_status})" );
 

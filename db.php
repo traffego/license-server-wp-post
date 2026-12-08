@@ -38,10 +38,13 @@ try {
             `license_key` VARCHAR(255) UNIQUE NOT NULL,
             `client_email` VARCHAR(255) NOT NULL,
             `status` VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+            `duration_days` INT NULL DEFAULT NULL,
+            `expires_at` DATETIME NULL DEFAULT NULL,
             `gateway` VARCHAR(50) NOT NULL DEFAULT 'asaas',
             `gateway_reference_id` VARCHAR(150) DEFAULT NULL,
             `asaas_customer_id` VARCHAR(100) DEFAULT NULL,
             `asaas_subscription_id` VARCHAR(100) DEFAULT NULL,
+            `last_credited_ref` VARCHAR(150) DEFAULT NULL,
             `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB;
@@ -49,10 +52,19 @@ try {
 
     // Migração segura para tabelas já existentes
     try {
+        $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `duration_days` INT NULL DEFAULT NULL;" );
+    } catch ( Exception $e ) {}
+    try {
+        $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `expires_at` DATETIME NULL DEFAULT NULL;" );
+    } catch ( Exception $e ) {}
+    try {
         $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `gateway` VARCHAR(50) NOT NULL DEFAULT 'asaas' AFTER `status`;" );
     } catch ( Exception $e ) {}
     try {
         $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `gateway_reference_id` VARCHAR(150) DEFAULT NULL AFTER `gateway`;" );
+    } catch ( Exception $e ) {}
+    try {
+        $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `last_credited_ref` VARCHAR(150) DEFAULT NULL;" );
     } catch ( Exception $e ) {}
     
     // 3. Criar tabela 'activations' se não existir
@@ -99,15 +111,18 @@ try {
 
     // Inicializar configurações padrões se vazias
     $defaults = [
-        'active_gateway'        => 'asaas',
-        'asaas_api_key'         => '',
-        'asaas_environment'     => 'sandbox',
-        'asaas_payment_link'    => '',
-        'syncpay_client_id'     => '',
-        'syncpay_client_secret' => '',
-        'syncpay_access_token'  => '',
-        'syncpay_token_expires' => '0',
-        'syncpay_webhook_token' => '',
+        'active_gateway'             => 'asaas',
+        'asaas_api_key'              => '',
+        'asaas_environment'          => 'sandbox',
+        'asaas_payment_link'         => '',
+        'syncpay_client_id'          => '',
+        'syncpay_client_secret'      => '',
+        'syncpay_access_token'       => '',
+        'syncpay_token_expires'      => '0',
+        'syncpay_webhook_token'      => '',
+        'mercadopago_public_key'     => '',
+        'mercadopago_access_token'   => '',
+        'mercadopago_webhook_secret' => '',
     ];
     foreach ( $defaults as $key => $val ) {
         $stmt = $pdo->prepare( "INSERT IGNORE INTO settings (key_name, key_value) VALUES (?, ?)" );
@@ -164,4 +179,152 @@ function get_asaas_base_url(): string {
     return $env === 'production'
         ? 'https://api.asaas.com'
         : 'https://sandbox.asaas.com/api';
+}
+
+/**
+ * Localiza uma licença no banco de forma insensível a traços, espaços e maiúsculas/minúsculas.
+ */
+function find_license_by_key( PDO $db, string $license_key ): ?array {
+    $clean_key = preg_replace( '/[^A-Za-z0-9]/', '', $license_key );
+    $stmt = $db->prepare( "SELECT * FROM licenses WHERE UPPER(REPLACE(REPLACE(TRIM(license_key), '-', ''), ' ', '')) = UPPER(?) LIMIT 1" );
+    $stmt->execute( [ $clean_key ] );
+    $license = $stmt->fetch();
+
+    if ( ! $license ) {
+        $stmt = $db->prepare( "SELECT * FROM licenses WHERE UPPER(TRIM(license_key)) = UPPER(TRIM(?)) LIMIT 1" );
+        $stmt->execute( [ $license_key ] );
+        $license = $stmt->fetch();
+    }
+
+    return $license ?: null;
+}
+
+/**
+ * Verifica se a licença possui data de expiração definida e vencida.
+ */
+function is_license_expired( array $license ): bool {
+    if ( empty( $license['expires_at'] ) ) {
+        return false;
+    }
+    $ts = strtotime( (string) $license['expires_at'] );
+    return $ts !== false && $ts < time();
+}
+
+/**
+ * Calcula a nova data de expiração para uma licença com base na duração em dias.
+ */
+function compute_next_expires_at( ?string $current_expires_at, int $duration_days, ?string $base_datetime = null ): string {
+    $days = max( 1, $duration_days );
+    if ( ! empty( $base_datetime ) ) {
+        $base_ts = strtotime( $base_datetime );
+        if ( $base_ts === false ) {
+            $base_ts = time();
+        }
+        $candidate = strtotime( "+{$days} days", $base_ts );
+        $cur_ts    = ! empty( $current_expires_at ) ? strtotime( $current_expires_at ) : false;
+        if ( $cur_ts !== false && $cur_ts > $candidate ) {
+            return date( 'Y-m-d H:i:s', $cur_ts );
+        }
+        return date( 'Y-m-d H:i:s', $candidate );
+    }
+
+    $now    = time();
+    $cur_ts = ! empty( $current_expires_at ) ? strtotime( $current_expires_at ) : false;
+    $anchor = ( $cur_ts !== false && $cur_ts > $now ) ? $cur_ts : $now;
+    return date( 'Y-m-d H:i:s', strtotime( "+{$days} days", $anchor ) );
+}
+
+/**
+ * Ativa a licença no banco e atualiza expires_at de forma idempotente pelo credit_ref.
+ */
+function activate_license_record( PDO $db, array &$license, string $credit_ref = '', ?int $override_days = null, ?string $base_datetime = null ): void {
+    $days          = $override_days ?? (int) ( $license['duration_days'] ?? 0 );
+    $new_expires   = $license['expires_at'] ?? null;
+    $last_credited = $license['last_credited_ref'] ?? '';
+
+    if ( $days > 0 ) {
+        if ( empty( $credit_ref ) || $last_credited !== $credit_ref ) {
+            $new_expires   = compute_next_expires_at( $license['expires_at'] ?? null, $days, $base_datetime );
+            $last_credited = $credit_ref ?: $last_credited;
+        }
+    }
+
+    $stmt = $db->prepare( "UPDATE licenses SET status = 'ACTIVE', expires_at = ?, last_credited_ref = ? WHERE id = ?" );
+    $stmt->execute( [ $new_expires, $last_credited ?: null, $license['id'] ] );
+
+    $license['status']            = 'ACTIVE';
+    $license['expires_at']        = $new_expires;
+    $license['last_credited_ref'] = $last_credited ?: null;
+}
+
+/**
+ * Sincroniza status pendente com o gateway quando aplicável e valida expiração.
+ */
+function sync_and_validate_license( PDO $db, array &$license ): void {
+    $gw  = $license['gateway'] ?? '';
+    $ref = $license['gateway_reference_id'] ?? '';
+    $sub = $license['asaas_subscription_id'] ?? '';
+
+    // 1. Se pendente/suspensa, tentar confirmar em tempo real com SyncPay ou Mercado Pago
+    if ( $license['status'] !== 'ACTIVE' ) {
+        if ( ( $gw === 'syncpay' || str_starts_with( (string) $sub, 'SP-' ) ) && ( ! empty( $ref ) || ! empty( $sub ) ) ) {
+            $sp_ref = preg_replace( '/^SP-/', '', (string) ( $ref ?: $sub ) );
+            if ( ! empty( $sp_ref ) && file_exists( __DIR__ . '/syncpay.php' ) ) {
+                require_once __DIR__ . '/syncpay.php';
+                if ( SyncPayClient::check_transaction_status( $sp_ref ) === 'PAID' ) {
+                    activate_license_record( $db, $license, 'SP-' . $sp_ref );
+                }
+            }
+        } elseif ( $gw === 'mercadopago' || str_starts_with( (string) $sub, 'MP-' ) ) {
+            if ( file_exists( __DIR__ . '/mercadopago.php' ) ) {
+                require_once __DIR__ . '/mercadopago.php';
+                $is_sub = str_starts_with( (string) $sub, 'MP-SUB-' );
+                $mp_id  = preg_replace( '/^MP-(PAY|SUB)-/', '', (string) ( $ref ?: $sub ) );
+                if ( ! empty( $mp_id ) ) {
+                    if ( $is_sub ) {
+                        $mp_sub = MercadoPagoClient::get_preapproval( $mp_id );
+                        if ( $mp_sub['success'] && ( $mp_sub['status'] ?? '' ) === 'authorized' ) {
+                            $base_dt = $mp_sub['date_created'] ?? null;
+                            activate_license_record( $db, $license, 'MP-SUB-' . $mp_id, null, $base_dt );
+                        }
+                    } else {
+                        if ( MercadoPagoClient::check_payment_status( $mp_id ) === 'PAID' ) {
+                            activate_license_record( $db, $license, 'MP-PAY-' . $mp_id );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Se ativa, verificar se venceu (para planos com expires_at)
+    if ( $license['status'] === 'ACTIVE' && is_license_expired( $license ) ) {
+        // Se for assinatura recorrente do Mercado Pago, consultar se já houve próximo ciclo ativo
+        if ( ( $gw === 'mercadopago' || str_starts_with( (string) $sub, 'MP-SUB-' ) ) && str_starts_with( (string) $sub, 'MP-SUB-' ) ) {
+            if ( file_exists( __DIR__ . '/mercadopago.php' ) ) {
+                require_once __DIR__ . '/mercadopago.php';
+                $mp_id  = preg_replace( '/^MP-SUB-/', '', (string) ( $ref ?: $sub ) );
+                $mp_sub = MercadoPagoClient::get_preapproval( $mp_id );
+                if ( $mp_sub['success'] ) {
+                    $st = $mp_sub['status'] ?? '';
+                    if ( $st === 'authorized' && ! empty( $mp_sub['next_payment_date'] ) ) {
+                        $next_ts = strtotime( (string) $mp_sub['next_payment_date'] );
+                        if ( $next_ts !== false && $next_ts > time() ) {
+                            $grace_expires = date( 'Y-m-d H:i:s', $next_ts + 86400 );
+                            $db->prepare( "UPDATE licenses SET expires_at = ? WHERE id = ?" )->execute( [ $grace_expires, $license['id'] ] );
+                            $license['expires_at'] = $grace_expires;
+                            return;
+                        }
+                    } elseif ( $st === 'paused' ) {
+                        $db->prepare( "UPDATE licenses SET status = 'SUSPENDED' WHERE id = ?" )->execute( [ $license['id'] ] );
+                        $license['status'] = 'SUSPENDED';
+                        return;
+                    }
+                }
+            }
+        }
+
+        $db->prepare( "UPDATE licenses SET status = 'EXPIRED' WHERE id = ?" )->execute( [ $license['id'] ] );
+        $license['status'] = 'EXPIRED';
+    }
 }

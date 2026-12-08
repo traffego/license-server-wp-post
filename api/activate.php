@@ -34,16 +34,7 @@ try {
     $db = get_db_connection();
     
     // 1. Buscar licença no banco (insensível a traços, espaços e case)
-    $clean_key = preg_replace( '/[^A-Za-z0-9]/', '', $license_key );
-    $stmt = $db->prepare( "SELECT * FROM licenses WHERE UPPER(REPLACE(REPLACE(TRIM(license_key), '-', ''), ' ', '')) = UPPER(?) LIMIT 1" );
-    $stmt->execute( [ $clean_key ] );
-    $license = $stmt->fetch();
-
-    if ( ! $license ) {
-        $stmt = $db->prepare( "SELECT * FROM licenses WHERE UPPER(TRIM(license_key)) = UPPER(TRIM(?)) LIMIT 1" );
-        $stmt->execute( [ $license_key ] );
-        $license = $stmt->fetch();
-    }
+    $license = find_license_by_key( $db, $license_key );
 
     if ( ! $license ) {
         http_response_code( 404 );
@@ -51,7 +42,9 @@ try {
         exit;
     }
     
-    // 2. Verificar status da licença
+    // 2. Sincronizar status e validar expiração
+    sync_and_validate_license( $db, $license );
+
     if ( $license['status'] !== 'ACTIVE' ) {
         http_response_code( 403 );
         echo json_encode( [ 'success' => false, 'message' => 'Esta licença não está ativa. Status atual: ' . $license['status'] ] );
