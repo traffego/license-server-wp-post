@@ -40,7 +40,7 @@ try {
             `status` VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
             `duration_days` INT NULL DEFAULT NULL,
             `expires_at` DATETIME NULL DEFAULT NULL,
-            `gateway` VARCHAR(50) NOT NULL DEFAULT 'asaas',
+            `gateway` VARCHAR(50) NOT NULL DEFAULT 'mercadopago',
             `gateway_reference_id` VARCHAR(150) DEFAULT NULL,
             `asaas_customer_id` VARCHAR(100) DEFAULT NULL,
             `asaas_subscription_id` VARCHAR(100) DEFAULT NULL,
@@ -58,7 +58,7 @@ try {
         $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `expires_at` DATETIME NULL DEFAULT NULL;" );
     } catch ( Exception $e ) {}
     try {
-        $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `gateway` VARCHAR(50) NOT NULL DEFAULT 'asaas' AFTER `status`;" );
+        $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `gateway` VARCHAR(50) NOT NULL DEFAULT 'mercadopago' AFTER `status`;" );
     } catch ( Exception $e ) {}
     try {
         $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `gateway_reference_id` VARCHAR(150) DEFAULT NULL AFTER `gateway`;" );
@@ -111,15 +111,7 @@ try {
 
     // Inicializar configurações padrões se vazias
     $defaults = [
-        'active_gateway'             => 'asaas',
-        'asaas_api_key'              => '',
-        'asaas_environment'          => 'sandbox',
-        'asaas_payment_link'         => '',
-        'syncpay_client_id'          => '',
-        'syncpay_client_secret'      => '',
-        'syncpay_access_token'       => '',
-        'syncpay_token_expires'      => '0',
-        'syncpay_webhook_token'      => '',
+        'active_gateway'             => 'mercadopago',
         'mercadopago_public_key'     => '',
         'mercadopago_access_token'   => '',
         'mercadopago_webhook_secret' => '',
@@ -128,6 +120,7 @@ try {
         $stmt = $pdo->prepare( "INSERT IGNORE INTO settings (key_name, key_value) VALUES (?, ?)" );
         $stmt->execute( [ $key, $val ] );
     }
+    $pdo->exec( "UPDATE settings SET key_value = 'mercadopago' WHERE key_name = 'active_gateway' AND key_value != 'mercadopago'" );
 
 } catch ( PDOException $e ) {
     http_response_code( 500 );
@@ -169,16 +162,6 @@ function set_setting( string $key, string $value ): void {
     } catch ( Exception $e ) {
         // Ignorar ou logar
     }
-}
-
-/**
- * Retorna a URL base do Asaas de acordo com o ambiente no banco.
- */
-function get_asaas_base_url(): string {
-    $env = get_setting( 'asaas_environment', 'sandbox' );
-    return $env === 'production'
-        ? 'https://api.asaas.com'
-        : 'https://sandbox.asaas.com/api';
 }
 
 /**
@@ -265,17 +248,9 @@ function sync_and_validate_license( PDO $db, array &$license ): void {
     $ref = $license['gateway_reference_id'] ?? '';
     $sub = $license['asaas_subscription_id'] ?? '';
 
-    // 1. Se pendente/suspensa, tentar confirmar em tempo real com SyncPay ou Mercado Pago
+    // 1. Se pendente/suspensa, tentar confirmar em tempo real no Mercado Pago
     if ( $license['status'] !== 'ACTIVE' ) {
-        if ( ( $gw === 'syncpay' || str_starts_with( (string) $sub, 'SP-' ) ) && ( ! empty( $ref ) || ! empty( $sub ) ) ) {
-            $sp_ref = preg_replace( '/^SP-/', '', (string) ( $ref ?: $sub ) );
-            if ( ! empty( $sp_ref ) && file_exists( __DIR__ . '/syncpay.php' ) ) {
-                require_once __DIR__ . '/syncpay.php';
-                if ( SyncPayClient::check_transaction_status( $sp_ref ) === 'PAID' ) {
-                    activate_license_record( $db, $license, 'SP-' . $sp_ref );
-                }
-            }
-        } elseif ( $gw === 'mercadopago' || str_starts_with( (string) $sub, 'MP-' ) ) {
+        if ( $gw === 'mercadopago' || str_starts_with( (string) $sub, 'MP-' ) ) {
             if ( file_exists( __DIR__ . '/mercadopago.php' ) ) {
                 require_once __DIR__ . '/mercadopago.php';
                 $is_sub = str_starts_with( (string) $sub, 'MP-SUB-' );

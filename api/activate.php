@@ -87,7 +87,6 @@ try {
         'status'       => 'ACTIVE',
         'expires'      => $expires,
         'client_email' => $license['client_email'],
-        'payment_link' => get_setting( 'asaas_payment_link', '#' ),
     ];
     
     $payload_str = json_encode( $payload );
@@ -99,7 +98,6 @@ try {
         'token'        => base64_encode( $payload_str ),
         'signature'    => $signature,
         'expires'      => $expires,
-        'payment_link' => get_setting( 'asaas_payment_link', '#' ),
     ] );
 
 } catch ( Exception $e ) {

@@ -7,7 +7,6 @@
 session_start();
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
-require_once __DIR__ . '/syncpay.php';
 require_once __DIR__ . '/mercadopago.php';
 
 // ── Autenticação Simples ──────────────────────────────────────────────────────
@@ -295,56 +294,13 @@ if ( isset( $_GET['edit_plan'] ) ) {
 }
 
 // ── Handlers de Configurações ─────────────────────────────────────────────────
-if ( isset( $_POST['save_active_gateway'] ) ) {
-    $selected  = $_POST['active_gateway'] ?? '';
-    $active_gw = in_array( $selected, [ 'asaas', 'syncpay', 'mercadopago' ], true ) ? $selected : 'asaas';
-    set_setting( 'active_gateway', $active_gw );
-    $gw_labels = [
-        'asaas'       => 'Asaas',
-        'syncpay'     => 'SyncPay',
-        'mercadopago' => 'Mercado Pago',
-    ];
-    $message = "Gateway de pagamento padrão alterado para: <strong>" . $gw_labels[ $active_gw ] . "</strong>";
-}
-
-if ( isset( $_POST['save_asaas_settings'] ) ) {
-    $api_key  = trim( $_POST['asaas_api_key'] ?? '' );
-    $env      = trim( $_POST['asaas_environment'] ?? 'sandbox' );
-    $pay_link = trim( $_POST['asaas_payment_link'] ?? '' );
-    
-    try {
-        set_setting( 'asaas_api_key', $api_key );
-        set_setting( 'asaas_environment', $env );
-        set_setting( 'asaas_payment_link', $pay_link );
-        $message = "Configurações do Asaas salvas com sucesso.";
-    } catch ( Exception $e ) {
-        $error = "Erro ao salvar configurações: " . $e->getMessage();
-    }
-}
-
-if ( isset( $_POST['save_syncpay_settings'] ) ) {
-    $sp_id     = trim( $_POST['syncpay_client_id'] ?? '' );
-    $sp_secret = trim( $_POST['syncpay_client_secret'] ?? '' );
-    $sp_token  = trim( $_POST['syncpay_webhook_token'] ?? '' );
-
-    try {
-        set_setting( 'syncpay_client_id', $sp_id );
-        set_setting( 'syncpay_client_secret', $sp_secret );
-        set_setting( 'syncpay_webhook_token', $sp_token );
-        set_setting( 'syncpay_access_token', '' );
-        set_setting( 'syncpay_token_expires', '0' );
-        $message = "Configurações da SyncPay salvas com sucesso.";
-    } catch ( Exception $e ) {
-        $error = "Erro ao salvar SyncPay: " . $e->getMessage();
-    }
-}
-
 if ( isset( $_POST['save_mercadopago_settings'] ) ) {
     $mp_pub    = trim( $_POST['mercadopago_public_key'] ?? '' );
     $mp_token  = trim( $_POST['mercadopago_access_token'] ?? '' );
     $mp_secret = trim( $_POST['mercadopago_webhook_secret'] ?? '' );
 
     try {
+        set_setting( 'active_gateway', 'mercadopago' );
         set_setting( 'mercadopago_public_key', $mp_pub );
         set_setting( 'mercadopago_access_token', $mp_token );
         set_setting( 'mercadopago_webhook_secret', $mp_secret );
@@ -374,49 +330,6 @@ if ( ! empty( $search ) ) {
 $licenses = $stmt->fetchAll();
 $plans    = $db->query( "SELECT * FROM plans ORDER BY price ASC" )->fetchAll();
 
-// Testar Conexão Asaas
-$asaas_status = 'Não configurado';
-$asaas_class = 'status-inactive';
-$db_api_key  = get_setting( 'asaas_api_key', '' );
-$db_env      = get_setting( 'asaas_environment', 'sandbox' );
-
-if ( ! empty( $db_api_key ) ) {
-    $ch = curl_init( get_asaas_base_url() . '/v3/customers?limit=1' );
-    curl_setopt_array( $ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT        => 5,
-        CURLOPT_HTTPHEADER     => [ 'access_token: ' . $db_api_key ],
-    ] );
-    $res = curl_exec( $ch );
-    $code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
-    curl_close( $ch );
-    
-    if ( $code === 200 ) {
-        $asaas_status = 'Conectado (' . strtoupper( $db_env ) . ')';
-        $asaas_class = 'status-active';
-    } else {
-        $asaas_status = 'Erro de Conexão (HTTP ' . $code . ')';
-        $asaas_class = 'status-error';
-    }
-}
-
-// Testar Conexão SyncPay
-$syncpay_status = 'Não configurado';
-$syncpay_class  = 'status-inactive';
-$sp_client_id   = get_setting( 'syncpay_client_id', '' );
-$sp_client_sec  = get_setting( 'syncpay_client_secret', '' );
-
-if ( ! empty( $sp_client_id ) && ! empty( $sp_client_sec ) ) {
-    $sp_test_token = SyncPayClient::get_valid_access_token();
-    if ( ! empty( $sp_test_token ) ) {
-        $syncpay_status = 'Conectado (Token Ativo)';
-        $syncpay_class  = 'status-active';
-    } else {
-        $syncpay_status = 'Erro de Autenticação';
-        $syncpay_class  = 'status-error';
-    }
-}
-
 // Testar Conexão Mercado Pago
 $mp_status       = 'Não configurado';
 $mp_class        = 'status-inactive';
@@ -432,8 +345,6 @@ if ( ! empty( $mp_access_token ) ) {
         $mp_class  = 'status-error';
     }
 }
-
-$active_gateway = get_setting( 'active_gateway', 'asaas' );
 
 function selected( $val1, $val2, $echo = true ) {
     $result = $val1 === $val2 ? 'selected="selected"' : '';
@@ -571,7 +482,7 @@ function esc_html( $str ) {
             <li class="nav-item <?php echo $view === 'settings' ? 'active' : ''; ?>">
                 <a href="index.php?view=settings">
                     <i data-lucide="sliders"></i>
-                    Gateways de Pagamento
+                    Mercado Pago
                 </a>
             </li>
         </ul>
@@ -723,117 +634,15 @@ function esc_html( $str ) {
             </div>
 
         <?php elseif ( $view === 'settings' ): ?>
-            <!-- ── PÁGINA 3: CONFIGURAÇÕES DE GATEWAY & PAGAMENTO ─────────────── -->
+            <!-- ── PÁGINA 3: CONFIGURAÇÕES DO MERCADO PAGO ────────────────────── -->
             <div class="page-title">
                 <i data-lucide="sliders" style="color: var(--accent);"></i>
-                Configurações de Gateways de Pagamento
+                Configurações do Mercado Pago
             </div>
 
-            <!-- Card: Escolha do Gateway Ativo -->
-            <div class="card" style="margin-bottom: 24px; border-left: 4px solid var(--accent);">
-                <div class="card-header">
-                    <h2>
-                        <i data-lucide="credit-card" style="color: var(--accent);"></i>
-                        Gateway de Pagamento Ativo no Checkout
-                    </h2>
-                </div>
-                <form action="index.php?view=settings" method="POST" style="display: flex; gap: 20px; align-items: center; flex-wrap: wrap;">
-                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 15px;">
-                        <input type="radio" name="active_gateway" value="asaas" <?php echo $active_gateway === 'asaas' ? 'checked' : ''; ?> style="width: auto;">
-                        <strong>Asaas</strong> (PIX & Cartão Transparente + Webhooks)
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 15px;">
-                        <input type="radio" name="active_gateway" value="syncpay" <?php echo $active_gateway === 'syncpay' ? 'checked' : ''; ?> style="width: auto;">
-                        <strong>SyncPay</strong> (PIX Cash-In + Cartão Tokenizado + Webhooks)
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 15px;">
-                        <input type="radio" name="active_gateway" value="mercadopago" <?php echo $active_gateway === 'mercadopago' ? 'checked' : ''; ?> style="width: auto;">
-                        <strong>Mercado Pago</strong> (Assinatura Recorrente Cartão + PIX por Ciclo + Webhooks)
-                    </label>
-                    <button type="submit" name="save_active_gateway" class="btn btn-primary" style="margin-left: auto;">
-                        <i data-lucide="check"></i>
-                        Definir Gateway Ativo
-                    </button>
-                </form>
-            </div>
-
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px;">
-                <!-- Card: Formulário Asaas -->
-                <div class="card" style="<?php echo $active_gateway === 'asaas' ? 'border: 1px solid rgba(124, 58, 237, 0.4);' : ''; ?>">
-                    <div class="card-header">
-                        <h2>
-                            <i data-lucide="link-2" style="color: var(--accent);"></i>
-                            Integração Asaas
-                        </h2>
-                        <span class="badge <?php echo $asaas_class; ?>">
-                            <i data-lucide="activity" style="width: 14px; height: 14px;"></i>
-                            <?php echo $asaas_status; ?>
-                        </span>
-                    </div>
-
-                    <form action="index.php?view=settings" method="POST">
-                        <div class="form-group">
-                            <label for="asaas_api_key">Chave de API Asaas (access_token)</label>
-                            <input type="password" name="asaas_api_key" id="asaas_api_key" value="<?php echo esc_html( get_setting( 'asaas_api_key' ) ); ?>" placeholder="$aact_...">
-                        </div>
-                        <div class="form-group">
-                            <label for="asaas_environment">Ambiente de Operação</label>
-                            <select name="asaas_environment" id="asaas_environment">
-                                <option value="sandbox" <?php selected( get_setting( 'asaas_environment', 'sandbox' ), 'sandbox' ); ?>>Sandbox (Ambiente de Testes)</option>
-                                <option value="production" <?php selected( get_setting( 'asaas_environment', 'sandbox' ), 'production' ); ?>>Produção (Vendas Reais)</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label for="asaas_payment_link">Link de Pagamento Padrão (Opcional)</label>
-                            <input type="url" name="asaas_payment_link" id="asaas_payment_link" value="<?php echo esc_html( get_setting( 'asaas_payment_link' ) ); ?>" placeholder="https://.../checkout.php">
-                        </div>
-                        <button type="submit" name="save_asaas_settings" class="btn btn-primary" style="width: 100%;">
-                            <i data-lucide="save"></i>
-                            Salvar Asaas
-                        </button>
-                    </form>
-                </div>
-
-                <!-- Card: Formulário SyncPay -->
-                <div class="card" style="<?php echo $active_gateway === 'syncpay' ? 'border: 1px solid rgba(124, 58, 237, 0.4);' : ''; ?>">
-                    <div class="card-header">
-                        <h2>
-                            <i data-lucide="zap" style="color: var(--accent);"></i>
-                            Integração SyncPay
-                        </h2>
-                        <span class="badge <?php echo $syncpay_class; ?>">
-                            <i data-lucide="activity" style="width: 14px; height: 14px;"></i>
-                            <?php echo $syncpay_status; ?>
-                        </span>
-                    </div>
-
-                    <form action="index.php?view=settings" method="POST">
-                        <div class="form-group">
-                            <label for="syncpay_client_id">Client ID (UUID)</label>
-                            <input type="text" name="syncpay_client_id" id="syncpay_client_id" value="<?php echo esc_html( get_setting( 'syncpay_client_id' ) ); ?>" placeholder="Ex: 89210cff-1a37-4cd0-825d-45fecd8e77bb">
-                        </div>
-                        <div class="form-group">
-                            <label for="syncpay_client_secret">Client Secret (UUID)</label>
-                            <input type="password" name="syncpay_client_secret" id="syncpay_client_secret" value="<?php echo esc_html( get_setting( 'syncpay_client_secret' ) ); ?>" placeholder="••••••••••••••••">
-                        </div>
-                        <div class="form-group">
-                            <label for="syncpay_webhook_token">Token Secreto do Webhook (Opcional)</label>
-                            <input type="password" name="syncpay_webhook_token" id="syncpay_webhook_token" value="<?php echo esc_html( get_setting( 'syncpay_webhook_token' ) ); ?>" placeholder="Bearer token configurado no webhook da SyncPay">
-                        </div>
-                        <button type="submit" name="save_syncpay_settings" class="btn btn-primary" style="width: 100%;">
-                            <i data-lucide="save"></i>
-                            Salvar SyncPay
-                        </button>
-                    </form>
-
-                    <div style="margin-top: 16px; padding: 12px; background: rgba(0,0,0,0.2); border-radius: 8px; font-size: 12px; color: var(--text-sub);">
-                        🔔 <strong>URL do Webhook SyncPay:</strong><br>
-                        <code><?php echo esc_html( SyncPayClient::get_default_webhook_url() ); ?></code>
-                    </div>
-                </div>
-
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 24px;">
                 <!-- Card: Formulário Mercado Pago -->
-                <div class="card" style="<?php echo $active_gateway === 'mercadopago' ? 'border: 1px solid rgba(124, 58, 237, 0.4);' : ''; ?>">
+                <div class="card" style="border: 1px solid rgba(124, 58, 237, 0.4);">
                     <div class="card-header">
                         <h2>
                             <i data-lucide="shield-check" style="color: var(--accent);"></i>
@@ -872,14 +681,13 @@ function esc_html( $str ) {
                 </div>
 
                 <!-- Card: Checkout Público -->
-                <div class="card" style="grid-column: 1 / -1;">
+                <div class="card">
                     <h2>
                         <i data-lucide="shopping-cart" style="color: var(--accent);"></i>
                         Checkout Público Integrado
                     </h2>
                     <p style="font-size: 14px; color: var(--text-sub); margin: 12px 0 20px 0;">
-                        <?php $gw_active_label = [ 'asaas' => 'Asaas', 'syncpay' => 'SyncPay', 'mercadopago' => 'Mercado Pago' ][ $active_gateway ] ?? 'Asaas'; ?>
-                        Sua aplicação possui uma página de vendas/checkout pública pronta, adaptada para o gateway ativo (<strong><?php echo $gw_active_label; ?></strong>).
+                        Sua página de vendas e checkout público já está integrada exclusivamente ao <strong>Mercado Pago</strong> (Assinatura no Cartão + PIX por ciclo).
                     </p>
 
                     <?php $checkout_url = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? "https" : "http") . "://" . ($_SERVER['HTTP_HOST'] ?? 'localhost') . rtrim(dirname($_SERVER['REQUEST_URI'] ?? ''), '/\\') . "/checkout.php"; ?>
@@ -935,8 +743,8 @@ function esc_html( $str ) {
                             <input type="text" name="custom_key" id="custom_key" placeholder="Deixe em branco para autogerar">
                         </div>
                         <div class="form-group">
-                            <label for="asaas_subscription_id">ID Assinatura Asaas (Opcional)</label>
-                            <input type="text" name="asaas_subscription_id" id="asaas_subscription_id" placeholder="sub_xxxxxx ou pay_xxxxxx">
+                            <label for="asaas_subscription_id">ID Cobrança / Assinatura MP (Opcional)</label>
+                            <input type="text" name="asaas_subscription_id" id="asaas_subscription_id" placeholder="MP-SUB-xxxxxx ou MP-PAY-xxxxxx">
                         </div>
                         <div class="form-group">
                             <label for="status">Status Inicial</label>
@@ -994,7 +802,7 @@ function esc_html( $str ) {
                                         <td>
                                             <span style="font-family: monospace; font-weight: 700; color: #c4b5fd;"><?php echo esc_html( $lic['license_key'] ); ?></span>
                                             <?php if ( ! empty( $lic['asaas_subscription_id'] ) ): ?>
-                                                <?php $gw_name = [ 'mercadopago' => 'Mercado Pago', 'syncpay' => 'SyncPay', 'asaas' => 'Asaas' ][ $lic['gateway'] ?? 'asaas' ] ?? 'Gateway'; ?>
+                                                <?php $gw_name = ( $lic['gateway'] ?? '' ) === 'mercadopago' ? 'Mercado Pago' : 'Ref'; ?>
                                                 <div style="font-size: 11px; color: var(--text-sub); margin-top: 4px; font-family: monospace;">
                                                     <?php echo esc_html( $gw_name ); ?>: <?php echo esc_html( $lic['asaas_subscription_id'] ); ?>
                                                 </div>
