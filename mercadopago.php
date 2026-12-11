@@ -378,6 +378,27 @@ class MercadoPagoClient {
     }
 
     /**
+     * Lê um cabeçalho HTTP da requisição de forma insensível a maiúsculas/minúsculas.
+     */
+    public static function get_http_header( string $name ): string {
+        $server_key = 'HTTP_' . strtoupper( str_replace( '-', '_', $name ) );
+        if ( ! empty( $_SERVER[ $server_key ] ) ) {
+            return trim( (string) $_SERVER[ $server_key ] );
+        }
+
+        if ( function_exists( 'getallheaders' ) ) {
+            $target = strtolower( $name );
+            foreach ( getallheaders() as $header => $value ) {
+                if ( strtolower( (string) $header ) === $target ) {
+                    return trim( (string) $value );
+                }
+            }
+        }
+
+        return '';
+    }
+
+    /**
      * Valida a assinatura HMAC-SHA256 enviada pelo Mercado Pago no header x-signature.
      */
     public static function validate_webhook_signature( string $x_signature, string $x_request_id, string $data_id, string $secret ): bool {
@@ -390,10 +411,11 @@ class MercadoPagoClient {
         foreach ( explode( ',', $x_signature ) as $part ) {
             $pair = explode( '=', trim( $part ), 2 );
             if ( count( $pair ) === 2 ) {
-                if ( $pair[0] === 'ts' ) {
+                $key = strtolower( trim( $pair[0] ) );
+                if ( $key === 'ts' ) {
                     $ts = trim( $pair[1] );
-                } elseif ( $pair[0] === 'v1' ) {
-                    $hash = trim( $pair[1] );
+                } elseif ( $key === 'v1' ) {
+                    $hash = strtolower( trim( $pair[1] ) );
                 }
             }
         }

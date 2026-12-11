@@ -8,6 +8,9 @@
  */
 
 header( 'Content-Type: application/json; charset=utf-8' );
+header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
+header( 'Pragma: no-cache' );
+header( 'Expires: 0' );
 
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../db.php';
@@ -25,11 +28,28 @@ $resource_id = (string) ( $data['data']['id'] ?? $_GET['data_id'] ?? $_GET['data
 // Validação opcional (recomendada) da assinatura HMAC enviada pelo Mercado Pago
 $webhook_secret = trim( get_setting( 'mercadopago_webhook_secret', '' ) );
 if ( ! empty( $webhook_secret ) ) {
-    $x_signature  = $_SERVER['HTTP_X_SIGNATURE'] ?? '';
-    $x_request_id = $_SERVER['HTTP_X_REQUEST_ID'] ?? '';
-    $query_id     = (string) ( $_GET['data_id'] ?? $_GET['data']['id'] ?? $_GET['id'] ?? $resource_id );
+    $x_signature  = MercadoPagoClient::get_http_header( 'x-signature' );
+    $x_request_id = MercadoPagoClient::get_http_header( 'x-request-id' );
+    $query_id     = (string) ( $_GET['data_id'] ?? $_GET['data']['id'] ?? $_GET['id'] ?? '' );
 
-    if ( ! MercadoPagoClient::validate_webhook_signature( $x_signature, $x_request_id, $query_id, $webhook_secret ) ) {
+    // Ping simulado do painel Mercado Pago ("Simular notificação" / "Testar URL") sem assinatura
+    if ( empty( $x_signature ) && $resource_id === '123456' && empty( $data['live_mode'] ) ) {
+        http_response_code( 200 );
+        echo json_encode( [
+            'success'   => true,
+            'simulated' => true,
+            'message'   => 'Teste de webhook recebido com sucesso.',
+        ] );
+        exit;
+    }
+
+    $sig_valid = MercadoPagoClient::validate_webhook_signature( $x_signature, $x_request_id, $query_id, $webhook_secret );
+    if ( ! $sig_valid && $query_id === '' && $resource_id !== '' ) {
+        // Fallback se o painel/simulador assinou usando o ID do corpo JSON sem enviar data.id na URL
+        $sig_valid = MercadoPagoClient::validate_webhook_signature( $x_signature, $x_request_id, $resource_id, $webhook_secret );
+    }
+
+    if ( ! $sig_valid ) {
         http_response_code( 401 );
         echo json_encode( [ 'success' => false, 'message' => 'Assinatura do webhook inválida.' ] );
         exit;
