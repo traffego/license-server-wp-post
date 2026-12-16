@@ -497,25 +497,46 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
         }
         input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.2); }
 
-        .payment-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
-        .tab-btn {
+        .payment-section {
+            margin-bottom: 16px;
             padding: 12px;
-            background: var(--card-elevated);
-            border: 1px solid rgba(148, 163, 184, 0.2);
-            border-radius: 10px;
+            border-radius: 12px;
+            border: 1px solid transparent;
+            background: rgba(255, 255, 255, 0.02);
+            transition: border-color .2s, background .2s;
+        }
+        .payment-section.needs-choice {
+            border-color: rgba(245, 158, 11, 0.55);
+            background: rgba(245, 158, 11, 0.06);
+        }
+        .payment-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .tab-btn {
+            padding: 9px 12px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(148, 163, 184, 0.22);
+            border-radius: 9px;
             color: var(--text-sub);
-            font-weight: 700;
-            font-size: 13.5px;
+            font-weight: 600;
+            font-size: 12.5px;
             cursor: pointer;
             text-align: center;
             transition: .2s;
         }
+        .tab-btn:hover { border-color: rgba(167, 139, 250, 0.45); color: #e2e8f0; }
         .tab-btn.active {
-            background: linear-gradient(135deg, var(--accent), #9333ea);
+            background: rgba(124, 58, 237, 0.22);
             color: #fff;
-            border-color: transparent;
-            box-shadow: 0 6px 18px rgba(124, 58, 237, 0.35);
+            border-color: rgba(167, 139, 250, 0.8);
+            box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.2);
         }
+        .payment-prompt {
+            display: none;
+            margin-top: 8px;
+            font-size: 12px;
+            color: #fcd34d;
+            font-weight: 600;
+        }
+        .payment-section.needs-choice .payment-prompt { display: block; }
 
         .method-hint {
             font-size: 12px;
@@ -523,8 +544,8 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
             background: rgba(255,255,255,0.03);
             border: 1px solid rgba(255,255,255,0.07);
             border-radius: 10px;
-            padding: 10px 12px;
-            margin-bottom: 16px;
+            padding: 9px 12px;
+            margin-top: 10px;
             line-height: 1.45;
         }
 
@@ -715,6 +736,23 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
                     <input type="hidden" id="plan_id" name="plan_id" value="<?php echo (int) $selected_plan_id; ?>">
                 <?php endif; ?>
 
+                <div id="payment-method-box" class="payment-section">
+                    <label style="margin-bottom: 8px;">2. Forma de Pagamento</label>
+                    <div class="payment-tabs">
+                        <button type="button" class="tab-btn" data-method="PIX" onclick="setPaymentMethod('PIX')">⚡ PIX (por ciclo)</button>
+                        <button type="button" class="tab-btn" data-method="CREDIT_CARD" onclick="setPaymentMethod('CREDIT_CARD')">💳 Cartão (recorrente)</button>
+                    </div>
+                    <input type="hidden" id="payment_method" name="payment_method" value="">
+                    <div id="payment-prompt" class="payment-prompt">Escolha PIX ou Cartão acima para continuar.</div>
+                    <div id="pix-hint" class="method-hint" style="display: none;">
+                        <strong>PIX por ciclo:</strong> pagamento único do período escolhido, com liberação imediata e sem débito automático.
+                    </div>
+                    <div id="card-hint" class="method-hint" style="display: none;">
+                        <strong>Assinatura recorrente no cartão:</strong> cobrança automática pelo Mercado Pago a cada ciclo do plano selecionado.
+                    </div>
+                </div>
+
+                <label>3. Seus Dados</label>
                 <div class="form-group">
                     <label for="name">Nome Completo</label>
                     <input type="text" id="name" name="name" required placeholder="Seu nome completo" value="<?php echo $prefill_name; ?>">
@@ -736,21 +774,7 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
                     </div>
                 </div>
 
-                <label>2. Forma de Pagamento</label>
-                <div class="payment-tabs">
-                    <div class="tab-btn active" onclick="setPaymentMethod('PIX')">⚡ PIX (Liberação Instantânea)</div>
-                    <div class="tab-btn" onclick="setPaymentMethod('CREDIT_CARD')">💳 Cartão (Recorrente)</div>
-                </div>
-                <input type="hidden" id="payment_method" name="payment_method" value="PIX">
-
-                <div id="pix-hint" class="method-hint">
-                    <strong>PIX por ciclo:</strong> você paga apenas pelo período selecionado e recebe a chave + download na hora após confirmar. Sem débito automático.
-                </div>
-
                 <div id="card-fields" style="display: none;">
-                    <div class="method-hint">
-                        <strong>Assinatura recorrente no cartão:</strong> cobrança automática pelo Mercado Pago a cada ciclo do plano selecionado.
-                    </div>
                     <input type="hidden" id="mp_card_token" name="mp_card_token" value="">
                     <input type="hidden" id="mp_device_id" name="mp_device_id" value="">
                     <div class="form-group">
@@ -892,20 +916,43 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
         }
     }
 
+    function promptPaymentChoice() {
+        const box = document.getElementById('payment-method-box');
+        if (box) box.classList.add('needs-choice');
+    }
+
     function setPaymentMethod(method) {
         document.getElementById('payment_method').value = method;
-        document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+        const box = document.getElementById('payment-method-box');
+        if (box) box.classList.remove('needs-choice');
+
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.classList.toggle('active', btn.dataset.method === method);
+        });
+
         if (method === 'PIX') {
-            document.querySelectorAll('.tab-btn')[0].classList.add('active');
             document.getElementById('card-fields').style.display = 'none';
+            document.getElementById('card-hint').style.display = 'none';
             document.getElementById('pix-hint').style.display = 'block';
-        } else {
-            document.querySelectorAll('.tab-btn')[1].classList.add('active');
-            document.getElementById('card-fields').style.display = 'block';
+        } else if (method === 'CREDIT_CARD') {
             document.getElementById('pix-hint').style.display = 'none';
+            document.getElementById('card-hint').style.display = 'block';
+            document.getElementById('card-fields').style.display = 'block';
             mountMpFieldsOnce();
         }
     }
+
+    ['name', 'email', 'cpfCnpj', 'phone'].forEach(function (fieldId) {
+        const el = document.getElementById(fieldId);
+        if (!el) return;
+        const warnIfMissing = function () {
+            if (!document.getElementById('payment_method').value) {
+                promptPaymentChoice();
+            }
+        };
+        el.addEventListener('focus', warnIfMissing);
+        el.addEventListener('input', warnIfMissing);
+    });
 
     function revealKey(licenseKey) {
         if (pollingInterval) { clearInterval(pollingInterval); pollingInterval = null; }
@@ -949,7 +996,17 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
         e.preventDefault();
         const btn        = document.getElementById('btn-pay');
         const alertError = document.getElementById('alert-error');
+        const method     = document.getElementById('payment_method').value;
         alertError.style.display = 'none';
+
+        if (method !== 'PIX' && method !== 'CREDIT_CARD') {
+            promptPaymentChoice();
+            alertError.innerText = 'Escolha uma forma de pagamento (PIX ou Cartão) antes de continuar.';
+            alertError.style.display = 'block';
+            document.getElementById('payment-method-box')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            return;
+        }
+
         btn.disabled = true;
         btn.innerText = 'Processando...';
 
@@ -958,7 +1015,7 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
             devEl.value = MP_DEVICE_SESSION_ID;
         }
 
-        if (document.getElementById('payment_method').value === 'CREDIT_CARD') {
+        if (method === 'CREDIT_CARD') {
             if (!mpInstance || !mpFieldsMounted) {
                 btn.disabled = false;
                 btn.innerText = getPayButtonLabel();
