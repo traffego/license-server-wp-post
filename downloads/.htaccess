@@ -1,0 +1,7 @@
+# Bloquear acesso direto ao arquivo ZIP; o download ocorre apenas via download-plugin.php
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Deny from all
+</IfModule>

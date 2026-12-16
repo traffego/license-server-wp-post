@@ -111,13 +111,15 @@ function call_openai_chat( string $key, string $prompt, string $system, array $o
     if ( empty( $opts['model'] ) ) {
         return [ 'success' => false, 'message' => 'Modelo OpenAI não especificado.' ];
     }
-    $model      = $opts['model'];
-    $max_tokens = (int) ( $opts['max_tokens'] ?? 6000 );
+    $model               = $opts['model'];
+    $max_tokens          = (int) ( $opts['max_tokens'] ?? 6000 );
+    $uses_max_completion = (bool) preg_match( '/^(o[1-9]|gpt-4\.[1-9]|gpt-4o|gpt-[5-9])/i', $model );
+    $token_key           = $uses_max_completion ? 'max_completion_tokens' : 'max_tokens';
 
     $payload = [
-        'model'      => $model,
-        'max_tokens' => $max_tokens,
-        'messages'   => [
+        'model'    => $model,
+        $token_key => $max_tokens,
+        'messages' => [
             [ 'role' => 'system', 'content' => $system ],
             [ 'role' => 'user',   'content' => $prompt ],
         ],
@@ -209,13 +211,15 @@ function call_deepseek_chat( string $key, string $prompt, string $system, array 
     if ( empty( $opts['model'] ) ) {
         return [ 'success' => false, 'message' => 'Modelo DeepSeek não especificado.' ];
     }
-    $model      = $opts['model'];
-    $max_tokens = (int) ( $opts['max_tokens'] ?? 6000 );
+    $model               = $opts['model'];
+    $max_tokens          = (int) ( $opts['max_tokens'] ?? 6000 );
+    $uses_max_completion = (bool) preg_match( '/^(o[1-9]|gpt-4\.[1-9]|gpt-4o|gpt-[5-9])/i', $model );
+    $token_key           = $uses_max_completion ? 'max_completion_tokens' : 'max_tokens';
 
     $payload = [
-        'model'      => $model,
-        'max_tokens' => $max_tokens,
-        'messages'   => [
+        'model'    => $model,
+        $token_key => $max_tokens,
+        'messages' => [
             [ 'role' => 'system', 'content' => $system ],
             [ 'role' => 'user',   'content' => $prompt ],
         ],
@@ -302,13 +306,21 @@ function call_poe_image( string $key, string $prompt, array $opts ): array {
 function call_dalle3( string $key, string $prompt, array $opts ): array {
     if ( empty( $key ) ) return [ 'success' => false, 'message' => 'Chave de API OpenAI ausente.' ];
 
+    $model      = ! empty( $opts['model'] ) ? (string) $opts['model'] : 'dall-e-3';
+    $is_gpt_img = str_starts_with( $model, 'gpt-image' );
+
     $payload = [
-        'model'   => 'dall-e-3',
-        'prompt'  => $prompt,
-        'n'       => 1,
-        'size'    => $opts['size'] ?? '1792x1024',
-        'quality' => $opts['quality'] ?? 'standard',
+        'model'  => $model,
+        'prompt' => $prompt,
+        'n'      => 1,
+        'size'   => $opts['size'] ?? ( $is_gpt_img ? '1536x1024' : ( $model === 'dall-e-2' ? '1024x1024' : '1792x1024' ) ),
     ];
+
+    if ( $is_gpt_img ) {
+        $payload['quality'] = $opts['quality'] ?? 'high';
+    } elseif ( $model === 'dall-e-3' ) {
+        $payload['quality'] = $opts['quality'] ?? 'standard';
+    }
 
     $res = curl_post( 'https://api.openai.com/v1/images/generations', json_encode( $payload ), [
         'Authorization: Bearer ' . $key,
@@ -317,13 +329,18 @@ function call_dalle3( string $key, string $prompt, array $opts ): array {
 
     if ( ! $res['success'] ) return $res;
 
-    $data = json_decode( $res['body'], true );
-    $url  = $data['data'][0]['url'] ?? '';
-    if ( empty( $url ) ) {
-        return [ 'success' => false, 'message' => 'Imagem não gerada pela OpenAI.' ];
+    $data    = json_decode( $res['body'], true );
+    $url     = $data['data'][0]['url'] ?? '';
+    $b64_raw = $data['data'][0]['b64_json'] ?? '';
+
+    if ( ! empty( $b64_raw ) ) {
+        return [ 'success' => true, 'base64' => $b64_raw, 'message' => '' ];
+    }
+    if ( ! empty( $url ) ) {
+        return [ 'success' => true, 'url' => $url, 'message' => '' ];
     }
 
-    return [ 'success' => true, 'url' => $url, 'message' => '' ];
+    return [ 'success' => false, 'message' => 'Imagem não gerada pela OpenAI.' ];
 }
 
 function call_gemini_imagen( string $key, string $prompt, array $opts ): array {

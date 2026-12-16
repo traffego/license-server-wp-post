@@ -262,7 +262,19 @@ $prefill_phone   = preg_replace( '/\D/', '', $_GET['phone']   ?? '' );
 $prefill_plan_id = (int) ( $_GET['plan_id'] ?? 0 );
 
 
-$first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price'], 2, ',', '.' ) : '49,90';
+$first_price      = ! empty( $plans[0]['price'] ) ? number_format( (float) $plans[0]['price'], 2, ',', '.' ) : '49,90';
+$first_days       = ! empty( $plans[0]['duration_days'] ) ? (int) $plans[0]['duration_days'] : 30;
+$selected_plan_id = (int) ( $plans[0]['id'] ?? 0 );
+if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
+    foreach ( $plans as $pl ) {
+        if ( (int) $pl['id'] === $prefill_plan_id ) {
+            $selected_plan_id = (int) $pl['id'];
+            $first_price      = number_format( (float) $pl['price'], 2, ',', '.' );
+            $first_days       = (int) ( $pl['duration_days'] ?? 30 );
+            break;
+        }
+    }
+}
 
 ?>
 <!DOCTYPE html>
@@ -270,180 +282,395 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?php echo $renewal_license ? 'Renovação de Licença' : 'Checkout'; ?> — WP AI Publisher</title>
+    <title><?php echo $renewal_license ? 'Renovação de Licença' : 'Checkout'; ?> — Post Fácil I.A.</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Syne:wght@700;800&display=swap" rel="stylesheet">
     <script src="https://sdk.mercadopago.com/js/v2"></script>
     <script src="https://www.mercadopago.com/v2/security.js" view="checkout"></script>
     <style>
         :root {
-            --bg-color: #0d0b14;
-            --card-bg: #161224;
-            --input-bg: #1f1a33;
+            --bg-color: #07060c;
+            --card-bg: #110e1b;
+            --card-elevated: #171326;
+            --input-bg: #0c0a14;
             --accent: #7c3aed;
+            --accent-2: #ec4899;
             --accent-hover: #6d28d9;
             --text-main: #f8fafc;
             --text-sub: #94a3b8;
-            --border-color: #2e264d;
+            --border-color: rgba(167, 139, 250, 0.2);
             --success: #10b981;
         }
 
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }
-        body { background-color: var(--bg-color); color: var(--text-main); min-height: 100vh; display: flex; justify-content: center; align-items: center; padding: 20px; }
-
-        .container { width: 100%; max-width: 920px; display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
-        @media (max-width: 768px) { .container { grid-template-columns: 1fr; } }
-
-        .card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 16px; padding: 30px; box-shadow: 0 20px 40px rgba(0,0,0,0.4); }
-
-        .product-summary { display: flex; flex-direction: column; justify-content: space-between; }
-        .product-title { font-size: 24px; font-weight: 800; background: linear-gradient(135deg, #a78bfa, #f472b6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 10px; }
-        .price-box { margin: 20px 0; padding: 20px; background: rgba(124, 58, 237, 0.1); border: 1px solid rgba(124, 58, 237, 0.3); border-radius: 12px; }
-        .price { font-size: 36px; font-weight: 800; color: #fff; }
-        .price span { font-size: 14px; color: var(--text-sub); font-weight: 400; }
-
-        .features-list { list-style: none; margin-top: 15px; }
-        .features-list li { margin-bottom: 12px; font-size: 14px; color: var(--text-sub); display: flex; align-items: center; gap: 10px; }
-        .features-list li::before { content: "✓"; color: var(--success); font-weight: bold; }
-
-        /* Banner de Renovação */
-        .renewal-banner {
-            background: rgba(124, 58, 237, 0.15);
-            border: 1px solid rgba(124, 58, 237, 0.4);
-            border-radius: 14px;
-            padding: 16px;
-            margin-bottom: 24px;
-            text-align: center;
+        body {
+            background:
+                radial-gradient(circle at 12% 14%, rgba(124, 58, 237, 0.18), transparent 42%),
+                radial-gradient(circle at 88% 85%, rgba(236, 72, 153, 0.12), transparent 40%),
+                var(--bg-color);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 28px 16px;
         }
-        .renewal-title {
+
+        .container {
+            width: 100%;
+            max-width: 1020px;
+            display: grid;
+            grid-template-columns: 1.02fr 1.12fr;
+            gap: 26px;
+            align-items: start;
+        }
+        @media (max-width: 860px) { .container { grid-template-columns: 1fr; } }
+
+        .card {
+            background: var(--card-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 20px;
+            padding: 30px;
+            box-shadow: 0 24px 60px rgba(0,0,0,0.5);
+        }
+
+        .product-summary { display: flex; flex-direction: column; gap: 20px; }
+        .brand-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
             font-size: 11px;
             font-weight: 700;
             text-transform: uppercase;
-            letter-spacing: 0.05em;
+            letter-spacing: 0.08em;
             color: #c4b5fd;
-            margin-bottom: 4px;
+            background: rgba(124, 58, 237, 0.14);
+            border: 1px solid rgba(124, 58, 237, 0.35);
+            padding: 5px 12px;
+            border-radius: 999px;
+            width: fit-content;
         }
-        .renewal-key {
-            font-size: 15px;
-            font-family: monospace;
+        .product-title {
+            font-family: 'Syne', sans-serif;
+            font-size: 28px;
             font-weight: 800;
+            line-height: 1.15;
             color: #fff;
+            margin-top: 12px;
+            margin-bottom: 8px;
+        }
+        .product-title span {
+            background: linear-gradient(135deg, #a78bfa, #f472b6);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .price-box {
+            padding: 18px 20px;
+            background: linear-gradient(135deg, rgba(124, 58, 237, 0.14), rgba(236, 72, 153, 0.07));
+            border: 1px solid rgba(167, 139, 250, 0.3);
+            border-radius: 14px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .price { font-family: 'Syne', sans-serif; font-size: 34px; font-weight: 800; color: #fff; line-height: 1; }
+        .price-cycle { font-size: 12px; color: #c4b5fd; font-weight: 600; margin-top: 4px; }
+        .price-badge {
+            font-size: 11px;
+            font-weight: 700;
+            color: #6ee7b7;
+            background: rgba(16, 185, 129, 0.12);
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            padding: 5px 10px;
+            border-radius: 999px;
         }
 
-        /* Seletor Visual de Planos (Cards Grid) */
-        .plans-grid {
+        .llm-section-title {
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.07em;
+            color: #c4b5fd;
+            margin-bottom: 10px;
+        }
+        .llm-grid {
             display: grid;
-            grid-template-columns: repeat(3, 1fr);
+            gap: 8px;
+        }
+        .llm-item {
+            background: var(--card-elevated);
+            border: 1px solid rgba(255,255,255,0.07);
+            border-radius: 11px;
+            padding: 10px 13px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
             gap: 10px;
-            margin-bottom: 20px;
         }
+        .llm-name { font-size: 13px; font-weight: 700; color: #f8fafc; }
+        .llm-models { font-size: 11.5px; color: var(--text-sub); text-align: right; }
         @media (max-width: 500px) {
-            .plans-grid { grid-template-columns: 1fr; }
+            .llm-item { flex-direction: column; align-items: flex-start; }
+            .llm-models { text-align: left; }
         }
+
+        .features-list { list-style: none; display: grid; gap: 9px; }
+        .features-list li { font-size: 13.5px; color: #cbd5e1; display: flex; align-items: flex-start; gap: 9px; line-height: 1.4; }
+        .features-list li::before { content: "✓"; color: var(--success); font-weight: 800; flex-shrink: 0; }
+
+        .summary-footer {
+            border-top: 1px solid rgba(255,255,255,0.08);
+            padding-top: 14px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            font-size: 12px;
+            color: var(--text-sub);
+        }
+        .summary-footer a { color: #c4b5fd; text-decoration: none; font-weight: 600; }
+        .summary-footer a:hover { text-decoration: underline; }
+
+        /* Banner de Renovação */
+        .renewal-banner {
+            background: rgba(124, 58, 237, 0.14);
+            border: 1px solid rgba(124, 58, 237, 0.4);
+            border-radius: 14px;
+            padding: 14px 16px;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+        .renewal-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #c4b5fd; margin-bottom: 4px; }
+        .renewal-key { font-size: 15px; font-family: monospace; font-weight: 800; color: #fff; }
+
+        /* Seletor Visual de Planos */
+        .plans-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 20px; }
+        @media (max-width: 520px) { .plans-grid { grid-template-columns: 1fr; } }
         .plan-card {
-            background: #191429;
-            border: 2px solid var(--border-color);
+            background: var(--card-elevated);
+            border: 2px solid rgba(167, 139, 250, 0.15);
             border-radius: 12px;
-            padding: 14px 8px;
+            padding: 13px 10px;
             text-align: center;
             cursor: pointer;
-            transition: all 0.2s ease;
             display: flex;
             flex-direction: column;
             align-items: center;
             justify-content: center;
-            min-height: 105px;
+            min-height: 104px;
+            transition: border-color .2s, transform .15s, background .2s;
         }
-        .plan-card:hover {
-            border-color: rgba(124, 58, 237, 0.6);
-            transform: translateY(-2px);
-        }
+        .plan-card:hover { border-color: rgba(167, 139, 250, 0.55); transform: translateY(-2px); }
         .plan-card.selected {
-            border-color: #7c3aed;
-            background: rgba(124, 58, 237, 0.25);
-            box-shadow: 0 0 15px rgba(124, 58, 237, 0.4);
+            border-color: var(--accent);
+            background: rgba(124, 58, 237, 0.22);
+            box-shadow: 0 0 20px rgba(124, 58, 237, 0.32);
         }
         .plan-badge {
-            font-size: 10px;
-            font-weight: 700;
-            text-transform: uppercase;
-            color: #c4b5fd;
-            background: rgba(124, 58, 237, 0.35);
-            padding: 3px 8px;
-            border-radius: 8px;
-            display: inline-block;
-            margin-bottom: 6px;
+            font-size: 10px; font-weight: 700; text-transform: uppercase; color: #c4b5fd;
+            background: rgba(124, 58, 237, 0.3); padding: 3px 8px; border-radius: 999px; margin-bottom: 6px;
         }
-        .plan-name {
-            font-size: 12px;
-            font-weight: 700;
-            color: #ffffff;
-            margin-bottom: 6px;
-            line-height: 1.2;
-        }
-        .plan-price {
-            display: flex;
-            align-items: baseline;
-            gap: 2px;
-            justify-content: center;
-        }
-        .plan-price .currency {
-            font-size: 11px;
-            color: #a78bfa;
-            font-weight: 600;
-        }
-        .plan-price .amount {
-            font-size: 16px;
-            font-weight: 800;
-            color: #34d399;
-        }
+        .plan-name { font-size: 12px; font-weight: 700; color: #fff; margin-bottom: 6px; line-height: 1.25; }
+        .plan-price { display: flex; align-items: baseline; gap: 3px; justify-content: center; }
+        .plan-price .currency { font-size: 11px; color: #a78bfa; font-weight: 600; }
+        .plan-price .amount { font-size: 16px; font-weight: 800; color: #34d399; }
 
-        .form-group { margin-bottom: 18px; }
-        label { display: block; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-sub); margin-bottom: 8px; }
-        input, select { width: 100%; padding: 14px; background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 8px; color: #fff; font-size: 14px; outline: none; transition: 0.2s; }
+        .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        @media (max-width: 520px) { .form-row-2 { grid-template-columns: 1fr; } }
+
+        .form-group { margin-bottom: 15px; }
+        label { display: block; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-sub); margin-bottom: 7px; }
+        input, select {
+            width: 100%;
+            padding: 13px 14px;
+            background: var(--input-bg);
+            border: 1px solid rgba(148, 163, 184, 0.2);
+            border-radius: 10px;
+            color: #fff;
+            font-size: 14px;
+            outline: none;
+            transition: border-color .2s, box-shadow .2s;
+        }
         input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.2); }
 
-        .payment-tabs { display: flex; gap: 10px; margin-bottom: 20px; }
-        .tab-btn { flex: 1; padding: 12px; background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 8px; color: var(--text-sub); font-weight: 600; cursor: pointer; text-align: center; transition: 0.2s; }
-        .tab-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+        .payment-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+        .tab-btn {
+            padding: 12px;
+            background: var(--card-elevated);
+            border: 1px solid rgba(148, 163, 184, 0.2);
+            border-radius: 10px;
+            color: var(--text-sub);
+            font-weight: 700;
+            font-size: 13.5px;
+            cursor: pointer;
+            text-align: center;
+            transition: .2s;
+        }
+        .tab-btn.active {
+            background: linear-gradient(135deg, var(--accent), #9333ea);
+            color: #fff;
+            border-color: transparent;
+            box-shadow: 0 6px 18px rgba(124, 58, 237, 0.35);
+        }
 
-        .btn-submit { width: 100%; padding: 16px; background: linear-gradient(135deg, var(--accent), #9333ea); border: none; border-radius: 8px; color: #fff; font-size: 16px; font-weight: 700; cursor: pointer; transition: 0.3s; margin-top: 10px; }
-        .btn-submit:hover { opacity: 0.9; transform: translateY(-1px); }
+        .method-hint {
+            font-size: 12px;
+            color: var(--text-sub);
+            background: rgba(255,255,255,0.03);
+            border: 1px solid rgba(255,255,255,0.07);
+            border-radius: 10px;
+            padding: 10px 12px;
+            margin-bottom: 16px;
+            line-height: 1.45;
+        }
 
-        .alert-error { background: rgba(239, 68, 68, 0.1); border: 1px solid #ef4444; color: #f87171; padding: 14px; border-radius: 8px; font-size: 13px; margin-bottom: 20px; display: none; }
+        .btn-submit {
+            width: 100%;
+            padding: 16px;
+            background: linear-gradient(135deg, var(--accent), var(--accent-2));
+            border: none;
+            border-radius: 12px;
+            color: #fff;
+            font-size: 15.5px;
+            font-weight: 800;
+            cursor: pointer;
+            transition: transform .15s, opacity .2s;
+            box-shadow: 0 10px 26px rgba(124, 58, 237, 0.35);
+        }
+        .btn-submit:hover { opacity: 0.94; transform: translateY(-1px); }
+        .btn-submit:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+
+        .alert-error {
+            background: rgba(239, 68, 68, 0.12);
+            border: 1px solid rgba(239, 68, 68, 0.5);
+            color: #fca5a5;
+            padding: 13px 14px;
+            border-radius: 10px;
+            font-size: 13px;
+            margin-bottom: 18px;
+            display: none;
+            line-height: 1.45;
+        }
 
         .result-box { display: none; text-align: center; }
-        .key-display { background: #110d21; border: 2px dashed var(--accent); padding: 18px; border-radius: 10px; font-family: monospace; font-size: 18px; font-weight: bold; color: #a78bfa; margin: 20px 0; word-break: break-all; }
-        .btn-copy { background: #2e264d; border: 1px solid var(--border-color); color: #fff; padding: 10px 20px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; }
-        .pix-qr { width: 200px; height: 200px; margin: 15px auto; border-radius: 10px; background: #fff; padding: 10px; }
-        .mp-field-box { width: 100%; height: 46px; padding: 0 14px; background: var(--input-bg); border: 1px solid var(--border-color); border-radius: 8px; display: flex; align-items: center; }
+        .key-display {
+            background: var(--input-bg);
+            border: 2px dashed rgba(167, 139, 250, 0.55);
+            padding: 16px;
+            border-radius: 12px;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 17px;
+            font-weight: 800;
+            color: #c4b5fd;
+            margin: 14px 0;
+            word-break: break-all;
+        }
+        .btn-copy, .btn-action-sec, .btn-action-pri {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            width: 100%;
+            padding: 13px 16px;
+            border-radius: 10px;
+            font-size: 14px;
+            font-weight: 700;
+            text-decoration: none;
+            cursor: pointer;
+            transition: .15s;
+        }
+        .btn-copy, .btn-action-sec {
+            background: var(--card-elevated);
+            border: 1px solid var(--border-color);
+            color: #f8fafc;
+        }
+        .btn-copy:hover, .btn-action-sec:hover { border-color: #a78bfa; }
+        .btn-action-pri {
+            background: linear-gradient(135deg, #10b981, #059669);
+            border: none;
+            color: #fff;
+            box-shadow: 0 8px 22px rgba(16, 185, 129, 0.3);
+        }
+        .btn-action-pri:hover { opacity: 0.94; transform: translateY(-1px); }
+
+        .post-actions { display: grid; gap: 10px; margin-top: 14px; }
+        .quick-steps {
+            margin-top: 18px;
+            text-align: left;
+            background: var(--card-elevated);
+            border: 1px solid rgba(255,255,255,0.08);
+            border-radius: 12px;
+            padding: 14px 16px;
+            font-size: 12.5px;
+            color: #cbd5e1;
+            line-height: 1.55;
+        }
+        .quick-steps strong { color: #fff; }
+        .pix-qr { width: 200px; height: 200px; margin: 14px auto; border-radius: 12px; background: #fff; padding: 10px; }
+        .mp-field-box { width: 100%; height: 46px; padding: 0 14px; background: var(--input-bg); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; display: flex; align-items: center; }
         .mp-field-box iframe { width: 100% !important; height: 100% !important; }
     </style>
 </head>
 <body>
 
 <div class="container">
-    <!-- Produto / Resumo -->
+    <!-- Produto / Resumo Real -->
     <div class="card product-summary">
         <div>
-            <div class="product-title">WP AI Publisher</div>
-            <p style="color: var(--text-sub); font-size: 14px;">Plugin de Automação e Geração de Conteúdo com Inteligência Artificial para WordPress.</p>
-            
-            <div class="price-box">
-                <div class="price" id="display-price">R$ <?php echo $first_price; ?> <span>/ plano</span></div>
-                <div style="font-size: 12px; color: var(--text-sub); margin-top: 4px;">Acesso aos modelos OpenAI, Gemini, Claude, DeepSeek e imagens.</div>
-            </div>
-
-            <ul class="features-list">
-                <li>Geração Ilimitada via Gateway Seguro</li>
-                <li>Suporte a DALL-E 3, Gemini Imagen e Poe</li>
-                <li>Ativação Instantânea no WordPress</li>
-                <li>Atualizações e Suporte Incluídos</li>
-            </ul>
+            <div class="brand-pill">✦ Post Fácil I.A. · Plugin WordPress</div>
+            <h1 class="product-title">Publicação com I.A. <span>sem limites</span></h1>
+            <p style="color: var(--text-sub); font-size: 14px; line-height: 1.55;">
+                Gere matérias completas com pesquisa, estilo editorial e imagem de capa direto no editor do WordPress usando sua própria chave de API (BYOK — sem custo intermediário nosso).
+            </p>
         </div>
-        <div style="font-size: 11px; color: var(--text-sub); margin-top: 30px;">
-            Pagamento 100% seguro via Mercado Pago.
+
+        <div class="price-box">
+            <div>
+                <div class="price" id="display-price">R$ <?php echo $first_price; ?></div>
+                <div class="price-cycle" id="display-cycle">Acesso de <?php echo (int) $first_days; ?> dias · 1 domínio</div>
+            </div>
+            <span class="price-badge">Ativação imediata</span>
+        </div>
+
+        <div>
+            <div class="llm-section-title">LLMs e Modelos Reais Aceitos no Plugin</div>
+            <div class="llm-grid">
+                <div class="llm-item">
+                    <span class="llm-name">OpenAI (Texto &amp; Imagem)</span>
+                    <span class="llm-models">GPT-6.3 Astra · GPT-6.2 Sol · GPT-5.6 · GPT-4.1 · o3 · GPT Image 2</span>
+                </div>
+                <div class="llm-item">
+                    <span class="llm-name">Google Gemini</span>
+                    <span class="llm-models">Gemini 3.8 / 3.6 Flash · 3.5 Lite · 3.1 Pro · Google Search · Image</span>
+                </div>
+                <div class="llm-item">
+                    <span class="llm-name">Anthropic Claude</span>
+                    <span class="llm-models">Claude Sonnet 5.5 · Opus 5.5 · Haiku 5.5 · Sonnet 4.5</span>
+                </div>
+                <div class="llm-item">
+                    <span class="llm-name">DeepSeek &amp; Cloudflare AI</span>
+                    <span class="llm-models">DeepSeek Flash (V4.1) · V4 Pro · Llama 3.3 70B · DeepSeek R1</span>
+                </div>
+                <div class="llm-item">
+                    <span class="llm-name">Imagens Extra &amp; Grátis</span>
+                    <span class="llm-models">Pollinations (Grátis) · Hugging Face FLUX · Poe · APIFrame Midjourney</span>
+                </div>
+            </div>
+        </div>
+
+        <ul class="features-list">
+            <li>Download imediato do arquivo <strong>postfacil-ia.zip</strong> e guia passo a passo após pagar</li>
+            <li>Editor Clássico e Gutenberg + leitura automática de links de referência</li>
+            <li>Criptografia local das suas chaves de API dentro do seu WordPress</li>
+        </ul>
+
+        <div class="summary-footer">
+            <span>Pagamento processado via <strong>Mercado Pago</strong></span>
+            <a href="tutorial.php" target="_blank" rel="noopener">Ver tutorial de instalação →</a>
         </div>
     </div>
 
@@ -458,8 +685,8 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                 </div>
             <?php endif; ?>
 
-            <h2 style="font-size: 20px; margin-bottom: 20px;">
-                <?php echo $renewal_license ? 'Selecione o Plano de Renovação' : 'Dados de Pagamento'; ?>
+            <h2 style="font-family:'Syne',sans-serif; font-size: 21px; margin-bottom: 16px;">
+                <?php echo $renewal_license ? 'Selecione o Plano de Renovação' : 'Finalize sua Assinatura'; ?>
             </h2>
 
             <div id="alert-error" class="alert-error"></div>
@@ -469,20 +696,13 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                 <?php if ( $renewal_license ): ?>
                     <input type="hidden" name="renewal_key" value="<?php echo esc_html( $renewal_license['license_key'] ); ?>">
                 <?php endif; ?>
-                
+
                 <?php if ( ! empty( $plans ) ): ?>
-                    <label>Selecione o Plano</label>
+                    <label>1. Escolha o Ciclo</label>
                     <div class="plans-grid">
-                        <?php
-                        // Se veio plan_id da LP, valida que existe entre os planos
-                        $valid_plan_ids = array_column( $plans, 'id' );
-                        $default_plan_id = in_array( $prefill_plan_id, $valid_plan_ids )
-                            ? $prefill_plan_id
-                            : ( $plans[0]['id'] ?? 0 );
-                        ?>
                         <?php foreach ( $plans as $p ): ?>
-                            <div class="plan-card <?php echo (int) $p['id'] === (int) $default_plan_id ? 'selected' : ''; ?>"
-                                 onclick="selectPlanCard(this, <?php echo (int) $p['id']; ?>, '<?php echo number_format( (float) $p['price'], 2, '.', '' ); ?>')">
+                            <div class="plan-card <?php echo (int) $p['id'] === (int) $selected_plan_id ? 'selected' : ''; ?>"
+                                 onclick="selectPlanCard(this, <?php echo (int) $p['id']; ?>, '<?php echo number_format( (float) $p['price'], 2, '.', '' ); ?>', <?php echo (int) $p['duration_days']; ?>)">
                                 <div class="plan-badge"><?php echo (int) $p['duration_days']; ?> dias</div>
                                 <div class="plan-name"><?php echo esc_html( $p['name'] ); ?></div>
                                 <div class="plan-price">
@@ -492,9 +712,8 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                             </div>
                         <?php endforeach; ?>
                     </div>
-                    <input type="hidden" id="plan_id" name="plan_id" value="<?php echo $default_plan_id; ?>">
+                    <input type="hidden" id="plan_id" name="plan_id" value="<?php echo (int) $selected_plan_id; ?>">
                 <?php endif; ?>
-
 
                 <div class="form-group">
                     <label for="name">Nome Completo</label>
@@ -503,27 +722,35 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
 
                 <div class="form-group">
                     <label for="email">E-mail de Recebimento da Licença</label>
-                    <input type="email" id="email" name="email" required value="<?php echo $renewal_license ? esc_html( $renewal_license['client_email'] ) : $prefill_email; ?>" placeholder="seu@email.com" <?php echo $renewal_license ? 'readonly style="background: rgba(124, 58, 237, 0.1); color: #c4b5fd;"' : ''; ?>>
+                    <input type="email" id="email" name="email" required value="<?php echo $renewal_license ? esc_html( $renewal_license['client_email'] ) : $prefill_email; ?>" placeholder="seu@email.com" <?php echo $renewal_license ? 'readonly style="background: rgba(124, 58, 237, 0.12); color: #c4b5fd;"' : ''; ?>>
                 </div>
 
-                <div class="form-group">
-                    <label for="cpfCnpj">CPF ou CNPJ</label>
-                    <input type="text" id="cpfCnpj" name="cpfCnpj" required placeholder="000.000.000-00" value="<?php echo $prefill_cpf; ?>">
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label for="cpfCnpj">CPF ou CNPJ</label>
+                        <input type="text" id="cpfCnpj" name="cpfCnpj" required placeholder="000.000.000-00" value="<?php echo $prefill_cpf; ?>">
+                    </div>
+                    <div class="form-group">
+                        <label for="phone">WhatsApp / Telefone</label>
+                        <input type="text" id="phone" name="phone" placeholder="(00) 90000-0000" value="<?php echo $prefill_phone; ?>">
+                    </div>
                 </div>
 
-                <div class="form-group">
-                    <label for="phone">Telefone / WhatsApp</label>
-                    <input type="text" id="phone" name="phone" placeholder="(00) 90000-0000" value="<?php echo $prefill_phone; ?>">
-                </div>
-
-                <label>Forma de Pagamento</label>
+                <label>2. Forma de Pagamento</label>
                 <div class="payment-tabs">
-                    <div class="tab-btn active" onclick="setPaymentMethod('PIX')">⚡ PIX</div>
-                    <div class="tab-btn" onclick="setPaymentMethod('CREDIT_CARD')">💳 Cartão</div>
+                    <div class="tab-btn active" onclick="setPaymentMethod('PIX')">⚡ PIX (Liberação Instantânea)</div>
+                    <div class="tab-btn" onclick="setPaymentMethod('CREDIT_CARD')">💳 Cartão (Recorrente)</div>
                 </div>
                 <input type="hidden" id="payment_method" name="payment_method" value="PIX">
 
+                <div id="pix-hint" class="method-hint">
+                    <strong>PIX por ciclo:</strong> você paga apenas pelo período selecionado e recebe a chave + download na hora após confirmar. Sem débito automático.
+                </div>
+
                 <div id="card-fields" style="display: none;">
+                    <div class="method-hint">
+                        <strong>Assinatura recorrente no cartão:</strong> cobrança automática pelo Mercado Pago a cada ciclo do plano selecionado.
+                    </div>
                     <input type="hidden" id="mp_card_token" name="mp_card_token" value="">
                     <input type="hidden" id="mp_device_id" name="mp_device_id" value="">
                     <div class="form-group">
@@ -531,22 +758,19 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                         <div id="mp-cardNumber" class="mp-field-box"></div>
                     </div>
                     <div class="form-group">
-                        <label for="card_holder">Nome no Cartão</label>
-                        <input type="text" id="card_holder" name="card_holder" placeholder="Como impresso no cartão" autocomplete="cc-name">
+                        <label for="card_holder">Nome Impresso no Cartão</label>
+                        <input type="text" id="card_holder" name="card_holder" placeholder="Como aparece no cartão" autocomplete="cc-name">
                     </div>
-                    <div style="display: flex; gap: 10px;">
-                        <div class="form-group" style="flex:1;">
+                    <div class="form-row-2">
+                        <div class="form-group">
                             <label>Validade (MM/AA)</label>
                             <div id="mp-expirationDate" class="mp-field-box"></div>
                         </div>
-                        <div class="form-group" style="flex:1;">
+                        <div class="form-group">
                             <label>CVV</label>
                             <div id="mp-securityCode" class="mp-field-box"></div>
                         </div>
                     </div>
-                    <p style="font-size: 12px; color: var(--text-sub); margin: -6px 0 16px 0;">
-                        Assinatura recorrente automática pelo Mercado Pago conforme o ciclo do plano escolhido.
-                    </p>
                 </div>
 
                 <button type="submit" id="btn-pay" class="btn-submit">
@@ -555,35 +779,53 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
             </form>
         </div>
 
-        <!-- Sucesso: Aguardando PIX -->
+        <!-- Resultado pós-submit -->
         <div id="result-box" class="result-box">
 
             <!-- Estado: PIX pendente (QR Code) -->
             <div id="pix-pending-area" style="display:none;">
-                <h2 style="font-size: 20px; color: #a78bfa; margin-bottom: 6px;">Quase lá! Realize o pagamento PIX</h2>
-                <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 16px;">Escaneie o QR Code ou copie o código. Sua chave de licença será revelada automaticamente após a confirmação.</p>
+                <h2 style="font-family:'Syne',sans-serif; font-size: 21px; color: #c4b5fd; margin-bottom: 6px;">Escaneie o PIX para liberar</h2>
+                <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 14px;">Assim que o pagamento for compensado, sua chave, o botão para baixar o plugin e o tutorial aparecerão automaticamente aqui.</p>
 
                 <img id="pix-image" class="pix-qr" src="" alt="QR Code PIX">
 
-                <div style="margin-top: 12px;">
+                <div style="margin-top: 10px;">
                     <input type="text" id="pix-payload" readonly style="font-size: 11px; text-align: center; cursor: pointer;" onclick="this.select()">
-                    <button class="btn-copy" style="margin-top: 8px; width:100%;" onclick="copyPixPayload()">Copiar Código PIX Copia e Cola</button>
+                    <button type="button" class="btn-copy" style="margin-top: 8px;" onclick="copyPixPayload(this)">Copiar Código PIX Copia e Cola</button>
                 </div>
 
                 <div id="pix-status-msg" style="margin-top: 18px; font-size: 13px; color: var(--text-sub); display:flex; align-items:center; justify-content:center; gap:8px;">
                     <span id="pix-spinner" style="display:inline-block; width:14px; height:14px; border:2px solid #7c3aed; border-top-color:transparent; border-radius:50%; animation: spin 0.8s linear infinite;"></span>
-                    Verificando pagamento automaticamente...
+                    Aguardando confirmação automática do pagamento...
                 </div>
             </div>
 
             <!-- Estado: Pagamento Confirmado -->
             <div id="payment-confirmed-area" style="display:none;">
-                <h2 style="font-size: 22px; color: var(--success); margin-bottom: 10px;">Pagamento Confirmado!</h2>
-                <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 16px;">
-                    <?php echo $renewal_license ? 'Sua licença foi renovada com sucesso.' : 'Copie sua chave e cole no plugin WordPress:'; ?>
+                <div style="display:inline-block; padding:5px 12px; border-radius:999px; background:rgba(16,185,129,0.14); border:1px solid rgba(16,185,129,0.4); color:#6ee7b7; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; margin-bottom:10px;">
+                    ✓ Pagamento Confirmado
+                </div>
+                <h2 style="font-family:'Syne',sans-serif; font-size: 23px; color: #fff; margin-bottom: 6px;">
+                    <?php echo $renewal_license ? 'Licença Renovada!' : 'Tudo pronto para começar!'; ?>
+                </h2>
+                <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 12px;">
+                    <?php echo $renewal_license ? 'Sua licença já foi renovada no servidor.' : 'Copie sua chave abaixo, baixe o plugin e siga o tutorial de instalação:'; ?>
                 </p>
+
                 <div class="key-display" id="generated-key"></div>
-                <button class="btn-copy" style="width:100%; margin-top: 8px;" onclick="copyKey()">Copiar Chave de Licença</button>
+
+                <div class="post-actions">
+                    <button type="button" class="btn-copy" onclick="copyKey(this)">🔑 Copiar Chave de Licença</button>
+                    <a id="download-plugin-link" href="#" class="btn-action-pri">⬇ Baixar Plugin WordPress (postfacil-ia.zip)</a>
+                    <a id="tutorial-link" href="tutorial.php" target="_blank" rel="noopener" class="btn-action-sec">📖 Abrir Tutorial de Instalação e Uso</a>
+                </div>
+
+                <div class="quick-steps">
+                    <strong>Resumo rápido:</strong><br>
+                    1. Baixe o arquivo <code style="color:#c4b5fd;">postfacil-ia.zip</code> no botão verde acima.<br>
+                    2. No WordPress, acesse <strong>Plugins &gt; Adicionar novo &gt; Enviar plugin</strong> e ative.<br>
+                    3. Abra <strong>POST FÁCIL</strong> no menu, cole sua chave e conecte uma API (Gemini, OpenAI, Claude, DeepSeek ou Cloudflare).
+                </div>
             </div>
 
         </div>
@@ -597,11 +839,16 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
 <script>
     const isRenewal     = <?php echo $renewal_license ? 'true' : 'false'; ?>;
     const mpPublicKey   = <?php echo json_encode( $mp_public_key ); ?>;
+    let currentPriceFmt = <?php echo json_encode( $first_price ); ?>;
     let mpInstance      = null;
     let mpFieldsMounted = false;
     let pollingInterval = null;
     let pollingAttempts = 0;
     const MAX_ATTEMPTS  = 72; // 72 x 5s = 6 minutos
+
+    function getPayButtonLabel() {
+        return (isRenewal ? 'Renovar Licença por R$ ' : 'Pagar R$ ') + currentPriceFmt;
+    }
 
     function mountMpFieldsOnce() {
         if (mpFieldsMounted) return;
@@ -632,15 +879,17 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
         mpFieldsMounted = true;
     }
 
-    function selectPlanCard(card, planId, rawPrice) {
+    function selectPlanCard(card, planId, rawPrice, durationDays) {
         document.querySelectorAll('.plan-card').forEach(c => c.classList.remove('selected'));
         card.classList.add('selected');
         document.getElementById('plan_id').value = planId;
 
-        const formatted = parseFloat(rawPrice).toLocaleString('pt-BR', { minimumFractionDigits: 2 });
-        const prefix = isRenewal ? 'Renovar Licença por R$ ' : 'Pagar R$ ';
-        document.getElementById('btn-pay').innerText = prefix + formatted;
-        document.getElementById('display-price').innerText = 'R$ ' + formatted;
+        currentPriceFmt = parseFloat(rawPrice).toLocaleString('pt-BR', { minimumFractionDigits: 2 });
+        document.getElementById('btn-pay').innerText = getPayButtonLabel();
+        document.getElementById('display-price').innerText = 'R$ ' + currentPriceFmt;
+        if (durationDays) {
+            document.getElementById('display-cycle').innerText = 'Acesso de ' + durationDays + ' dias · 1 domínio';
+        }
     }
 
     function setPaymentMethod(method) {
@@ -649,18 +898,26 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
         if (method === 'PIX') {
             document.querySelectorAll('.tab-btn')[0].classList.add('active');
             document.getElementById('card-fields').style.display = 'none';
+            document.getElementById('pix-hint').style.display = 'block';
         } else {
             document.querySelectorAll('.tab-btn')[1].classList.add('active');
             document.getElementById('card-fields').style.display = 'block';
+            document.getElementById('pix-hint').style.display = 'none';
             mountMpFieldsOnce();
         }
     }
 
     function revealKey(licenseKey) {
         if (pollingInterval) { clearInterval(pollingInterval); pollingInterval = null; }
-        document.getElementById('pix-pending-area').style.display   = 'none';
+        document.getElementById('pix-pending-area').style.display = 'none';
         document.getElementById('payment-confirmed-area').style.display = 'block';
         document.getElementById('generated-key').innerText = licenseKey;
+
+        const encodedKey = encodeURIComponent(licenseKey);
+        const dlLink = document.getElementById('download-plugin-link');
+        const tutLink = document.getElementById('tutorial-link');
+        if (dlLink) dlLink.href = 'download-plugin.php?key=' + encodedKey;
+        if (tutLink) tutLink.href = 'tutorial.php?key=' + encodedKey;
     }
 
     function startPolling(paymentId) {
@@ -669,7 +926,7 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
 
             if (pollingAttempts > MAX_ATTEMPTS) {
                 clearInterval(pollingInterval);
-                document.getElementById('pix-status-msg').innerHTML = 'Tempo esgotado. Verifique seu e-mail para receber a chave após confirmação manual.';
+                document.getElementById('pix-status-msg').innerHTML = 'Tempo esgotado na tela. Caso já tenha pago, sua chave será liberada no painel/e-mail.';
                 return;
             }
 
@@ -684,7 +941,7 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                         revealKey(d.license_key);
                     }
                 })
-                .catch(() => {}); // Ignorar erros de rede e continuar tentando
+                .catch(() => {});
         }, 5000);
     }
 
@@ -704,7 +961,7 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
         if (document.getElementById('payment_method').value === 'CREDIT_CARD') {
             if (!mpInstance || !mpFieldsMounted) {
                 btn.disabled = false;
-                btn.innerText = isRenewal ? 'Renovar Licença' : 'Pagar';
+                btn.innerText = getPayButtonLabel();
                 alertError.innerText = 'Public Key do Mercado Pago não configurada ou SDK não carregado.';
                 alertError.style.display = 'block';
                 return;
@@ -714,7 +971,7 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
             const docNum     = (document.getElementById('cpfCnpj')?.value || '').replace(/\D/g, '');
             if (!holderName || !docNum) {
                 btn.disabled = false;
-                btn.innerText = isRenewal ? 'Renovar Licença' : 'Pagar';
+                btn.innerText = getPayButtonLabel();
                 alertError.innerText = 'Preencha o Nome no Cartão e o CPF/CNPJ.';
                 alertError.style.display = 'block';
                 return;
@@ -732,7 +989,7 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                 document.getElementById('mp_card_token').value = tokenRes.id;
             } catch (mpErr) {
                 btn.disabled = false;
-                btn.innerText = isRenewal ? 'Renovar Licença' : 'Pagar';
+                btn.innerText = getPayButtonLabel();
                 let mpMsg = 'Verifique os dados do cartão informados.';
                 if (Array.isArray(mpErr) && mpErr[0]?.message) {
                     mpMsg = mpErr[0].message;
@@ -751,7 +1008,7 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
         .then(res => res.json())
         .then(data => {
             btn.disabled = false;
-            btn.innerText = isRenewal ? 'Renovar Licença' : 'Pagar';
+            btn.innerText = getPayButtonLabel();
 
             if (!data.success) {
                 const errMsg = typeof data.message === 'object' ? JSON.stringify(data.message) : (data.message || 'Erro ao processar requisição.');
@@ -763,14 +1020,11 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
             document.getElementById('checkout-form-container').style.display = 'none';
             document.getElementById('result-box').style.display = 'block';
 
-            // Cartão aprovado imediatamente
             if (data.license_key) {
-                document.getElementById('payment-confirmed-area').style.display = 'block';
-                document.getElementById('generated-key').innerText = data.license_key;
+                revealKey(data.license_key);
                 return;
             }
 
-            // PIX: mostrar QR Code e iniciar polling
             if (data.pix) {
                 document.getElementById('pix-pending-area').style.display = 'block';
                 if (data.pix.encodedImage) {
@@ -783,12 +1037,11 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                 document.getElementById('pix-payload').value = data.pix.payload;
                 startPolling(data.payment_id);
             } else if (data.payment_link) {
-                // Link de Pagamento externo
                 document.getElementById('pix-pending-area').style.display = 'block';
                 document.getElementById('pix-image').style.display = 'none';
                 document.getElementById('pix-payload').style.display = 'none';
                 document.getElementById('pix-pending-area').innerHTML = `
-                    <h2 style="font-size: 20px; color: #a78bfa; margin-bottom: 6px;">Cobrança gerada com sucesso!</h2>
+                    <h2 style="font-family:'Syne',sans-serif; font-size: 20px; color: #c4b5fd; margin-bottom: 6px;">Cobrança gerada com sucesso!</h2>
                     <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 16px;">Clique no botão abaixo para concluir o seu pagamento. Esta tela atualizará automaticamente após a compensação.</p>
                     <a href="${data.payment_link}" target="_blank" class="btn-submit" style="display:inline-block; text-align:center; text-decoration:none; margin-bottom:12px; padding:12px 20px;">🔗 Acessar Link de Pagamento</a>
                     <div id="pix-status-msg" style="margin-top: 18px; font-size: 13px; color: var(--text-sub); display:flex; align-items:center; justify-content:center; gap:8px;">
@@ -798,12 +1051,11 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                 `;
                 startPolling(data.payment_id);
             } else if (data.payment_id) {
-                // Pagamento em análise (ex: Cartão de Crédito)
                 document.getElementById('pix-pending-area').style.display = 'block';
                 document.getElementById('pix-image').style.display = 'none';
                 document.getElementById('pix-payload').style.display = 'none';
                 document.getElementById('pix-pending-area').innerHTML = `
-                    <h2 style="font-size: 20px; color: #a78bfa; margin-bottom: 6px;">Processando Pagamento...</h2>
+                    <h2 style="font-family:'Syne',sans-serif; font-size: 20px; color: #c4b5fd; margin-bottom: 6px;">Processando Pagamento...</h2>
                     <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 16px;">Sua transação com cartão foi submetida e está sendo confirmada pela operadora.</p>
                     <div id="pix-status-msg" style="margin-top: 18px; font-size: 13px; color: var(--text-sub); display:flex; align-items:center; justify-content:center; gap:8px;">
                         <span id="pix-spinner" style="display:inline-block; width:14px; height:14px; border:2px solid #7c3aed; border-top-color:transparent; border-radius:50%; animation: spin 0.8s linear infinite;"></span>
@@ -813,22 +1065,32 @@ $first_price = ! empty( $plans[0]['price'] ) ? number_format( $plans[0]['price']
                 startPolling(data.payment_id);
             }
         })
-        .catch(err => {
+        .catch(() => {
             btn.disabled = false;
-            btn.innerText = isRenewal ? 'Renovar Licença' : 'Pagar';
+            btn.innerText = getPayButtonLabel();
             alertError.innerText = 'Erro de comunicação com o servidor.';
             alertError.style.display = 'block';
         });
     });
 
-    function copyKey() {
+    function copyKey(btn) {
         const key = document.getElementById('generated-key').innerText;
-        navigator.clipboard.writeText(key).then(() => alert('Chave de licença copiada!'));
+        navigator.clipboard.writeText(key).then(() => {
+            if (!btn) return;
+            const old = btn.innerText;
+            btn.innerText = '✓ Chave copiada!';
+            setTimeout(() => { btn.innerText = old; }, 1600);
+        });
     }
 
-    function copyPixPayload() {
+    function copyPixPayload(btn) {
         const payload = document.getElementById('pix-payload').value;
-        navigator.clipboard.writeText(payload).then(() => alert('Código PIX copiado!'));
+        navigator.clipboard.writeText(payload).then(() => {
+            if (!btn) return;
+            const old = btn.innerText;
+            btn.innerText = '✓ Código PIX copiado!';
+            setTimeout(() => { btn.innerText = old; }, 1600);
+        });
     }
 </script>
 </body>
