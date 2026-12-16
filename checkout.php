@@ -21,6 +21,46 @@ if ( ! function_exists( 'esc_html' ) ) {
 }
 
 /**
+ * Gera um token HMAC assinado para o link próprio do pedido (?order=...).
+ */
+function wpaip_order_secret(): string {
+    if ( defined( 'JWT_SECRET' ) && JWT_SECRET !== '' ) {
+        return (string) JWT_SECRET;
+    }
+    return hash( 'sha256', ( defined( 'DB_NAME' ) ? DB_NAME : '' ) . '|' . ( defined( 'DB_PASS' ) ? DB_PASS : '' ) );
+}
+
+function wpaip_make_order_token( string $payment_ref ): string {
+    $payload = rtrim( strtr( base64_encode( $payment_ref ), '+/', '-_' ), '=' );
+    $sig     = hash_hmac( 'sha256', $payload, wpaip_order_secret() );
+    return $payload . '.' . $sig;
+}
+
+/**
+ * Valida e decodifica o token HMAC do parâmetro ?order=... retornando o identificador (ex.: MP-PAY-...).
+ */
+function wpaip_verify_order_token( string $token ): ?string {
+    $parts = explode( '.', $token, 2 );
+    if ( count( $parts ) !== 2 ) {
+        return null;
+    }
+    [ $payload, $sig ] = $parts;
+    if ( $payload === '' || $sig === '' ) {
+        return null;
+    }
+    $expected = hash_hmac( 'sha256', $payload, wpaip_order_secret() );
+    if ( ! hash_equals( $expected, $sig ) ) {
+        return null;
+    }
+    $pad = ( 4 - ( strlen( $payload ) % 4 ) ) % 4;
+    $raw = base64_decode( strtr( $payload, '-_', '+/' ) . str_repeat( '=', $pad ), true );
+    if ( $raw === false || $raw === '' ) {
+        return null;
+    }
+    return $raw;
+}
+
+/**
  * Cria ou atualiza a licença gerada no checkout preservando renovações e validade.
  */
 function save_checkout_license(
@@ -129,6 +169,7 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
         $charge_id         = (string) $mp_pix['payment_id'];
         $payment_id        = 'MP-PAY-' . $charge_id;
         $final_license_key = save_checkout_license( $db, $renewal_key, $generated_key, $email, 'PENDING', 'mercadopago', $charge_id, '', $payment_id, $duration_days );
+        $order_token       = wpaip_make_order_token( $payment_id );
 
         $qr_url = empty( $mp_pix['qr_base64'] )
             ? ( 'https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=' . urlencode( $mp_pix['qr_code'] ) )
@@ -141,6 +182,7 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
             'status'         => 'PENDING',
             'payment_method' => 'PIX',
             'payment_id'     => $payment_id,
+            'order_token'    => $order_token,
             'is_renewal'     => ! empty( $renewal_key ),
             'pix'            => [
                 'payload'      => $mp_pix['qr_code'],
@@ -180,6 +222,7 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
         $sub_id            = (string) $sub_res['subscription_id'];
         $payment_id        = 'MP-SUB-' . $sub_id;
         $final_license_key = save_checkout_license( $db, $renewal_key, $generated_key, $email, 'ACTIVE', 'mercadopago', $sub_id, '', $payment_id, $duration_days, $payment_id );
+        $order_token       = wpaip_make_order_token( $payment_id );
 
         echo json_encode( [
             'success'        => true,
@@ -188,6 +231,7 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
             'status'         => 'ACTIVE',
             'payment_method' => 'CREDIT_CARD',
             'payment_id'     => $payment_id,
+            'order_token'    => $order_token,
             'is_renewal'     => ! empty( $renewal_key ),
             'message'        => 'Assinatura autorizada! Sua licença foi liberada.',
         ] );
@@ -243,6 +287,80 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
 // ── GET: Carregar Dados e Planos ──────────────────────────────────────────────
 $db    = get_db_connection();
 $plans = $db->query( "SELECT * FROM plans ORDER BY price ASC" )->fetchAll();
+
+// ── GET: Retomada de pedido existente (?order=...) ───────────────────────────
+$initial_order_state = null;
+$order_warning       = '';
+$param_order         = trim( (string) ( $_GET['order'] ?? '' ) );
+
+if ( $param_order !== '' ) {
+    $order_ref = wpaip_verify_order_token( $param_order );
+    if ( $order_ref === null ) {
+        $order_warning = 'Link do pedido inválido ou expirado. Você pode iniciar um novo pedido abaixo.';
+    } else {
+        $mp_id = preg_replace( '/^MP-(PAY|SUB)-/', '', $order_ref );
+        $stmt  = $db->prepare( "SELECT * FROM licenses WHERE gateway_reference_id = ? OR asaas_subscription_id = ? LIMIT 1" );
+        $stmt->execute( [ $mp_id, $order_ref ] );
+        $order_lic = $stmt->fetch();
+
+        if ( ! $order_lic ) {
+            $order_warning = 'Pedido não localizado no servidor. Você pode iniciar um novo pedido abaixo.';
+        } elseif ( str_starts_with( $order_ref, 'MP-PAY-' ) ) {
+            $mp_info = MercadoPagoClient::get_payment( $mp_id );
+            $mp_norm = $mp_info['success'] ? MercadoPagoClient::normalize_payment_status( $mp_info['status'] ) : 'UNKNOWN';
+
+            if ( $mp_norm === 'PAID' ) {
+                activate_license_record( $db, $order_lic, $order_ref );
+                $initial_order_state = [
+                    'state'       => 'CONFIRMED',
+                    'license_key' => $order_lic['license_key'],
+                    'order_token' => $param_order,
+                ];
+            } elseif ( $mp_norm === 'FAILED' || $mp_norm === 'CANCELLED' ) {
+                $initial_order_state = [
+                    'state'       => 'FAILED',
+                    'message'     => 'Este pagamento PIX foi cancelado ou recusado (' . ( $mp_info['status'] ?? $mp_norm ) . ').',
+                    'order_token' => $param_order,
+                ];
+            } elseif ( $mp_info['success'] ) {
+                $tx        = $mp_info['raw']['point_of_interaction']['transaction_data'] ?? [];
+                $qr_code   = (string) ( $tx['qr_code'] ?? '' );
+                $qr_base64 = (string) ( $tx['qr_code_base64'] ?? '' );
+                $qr_url    = ( $qr_base64 === '' && $qr_code !== '' )
+                    ? ( 'https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=' . urlencode( $qr_code ) )
+                    : '';
+
+                $initial_order_state = [
+                    'state'       => 'PIX_PENDING',
+                    'payment_id'  => $order_ref,
+                    'order_token' => $param_order,
+                    'pix'         => [
+                        'payload'      => $qr_code,
+                        'encodedImage' => $qr_base64,
+                        'qrCodeUrl'    => $qr_url,
+                    ],
+                ];
+            } else {
+                $order_warning = 'Não foi possível consultar este PIX no momento. Recarregue em alguns segundos ou tente novamente.';
+            }
+        } else {
+            sync_and_validate_license( $db, $order_lic );
+            if ( ( $order_lic['status'] ?? '' ) === 'ACTIVE' ) {
+                $initial_order_state = [
+                    'state'       => 'CONFIRMED',
+                    'license_key' => $order_lic['license_key'],
+                    'order_token' => $param_order,
+                ];
+            } else {
+                $initial_order_state = [
+                    'state'       => 'FAILED',
+                    'message'     => 'Esta assinatura não está ativa no momento (status: ' . ( $order_lic['status'] ?? 'UNKNOWN' ) . ').',
+                    'order_token' => $param_order,
+                ];
+            }
+        }
+    }
+}
 
 // Verificar se veio com chave de licença para renovação
 $param_key       = trim( $_GET['key'] ?? $_GET['license_key'] ?? '' );
@@ -710,7 +828,7 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
                 <?php echo $renewal_license ? 'Selecione o Plano de Renovação' : 'Finalize sua Assinatura'; ?>
             </h2>
 
-            <div id="alert-error" class="alert-error"></div>
+            <div id="alert-error" class="alert-error"<?php echo $order_warning !== '' ? ' style="display:block;"' : ''; ?>><?php echo $order_warning !== '' ? esc_html( $order_warning ) : ''; ?></div>
 
             <form id="checkout-form">
                 <input type="hidden" name="action" value="process_checkout">
@@ -822,6 +940,11 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
                     <span id="pix-spinner" style="display:inline-block; width:14px; height:14px; border:2px solid #7c3aed; border-top-color:transparent; border-radius:50%; animation: spin 0.8s linear infinite;"></span>
                     Aguardando confirmação automática do pagamento...
                 </div>
+
+                <div style="margin-top: 16px; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+                    <button type="button" class="btn-action-sec" style="width:auto; padding:9px 14px; font-size:12.5px;" onclick="copyOrderLink(this)">🔗 Copiar link deste pedido</button>
+                    <a href="checkout.php" onclick="clearCheckoutDraft()" class="btn-action-sec" style="width:auto; padding:9px 14px; font-size:12.5px;">Nova compra</a>
+                </div>
             </div>
 
             <!-- Estado: Pagamento Confirmado -->
@@ -850,6 +973,17 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
                     2. No WordPress, acesse <strong>Plugins &gt; Adicionar novo &gt; Enviar plugin</strong> e ative.<br>
                     3. Abra <strong>POST FÁCIL</strong> no menu, cole sua chave e conecte uma API (Gemini, OpenAI, Claude, DeepSeek ou Cloudflare).
                 </div>
+
+                <div style="margin-top: 14px;">
+                    <a href="checkout.php" onclick="clearCheckoutDraft()" style="font-size:12.5px; color:var(--text-sub); text-decoration:underline;">Fazer uma nova compra</a>
+                </div>
+            </div>
+
+            <!-- Estado: Pedido expirado/cancelado ao reabrir link -->
+            <div id="order-failed-area" style="display:none;">
+                <h2 style="font-family:'Syne',sans-serif; font-size: 21px; color: #fca5a5; margin-bottom: 8px;">Pedido indisponível</h2>
+                <p id="order-failed-msg" style="font-size: 13.5px; color: var(--text-sub); margin-bottom: 18px;"></p>
+                <a href="checkout.php" onclick="clearCheckoutDraft()" class="btn-submit" style="display:inline-block; text-decoration:none;">Fazer novo pedido</a>
             </div>
 
         </div>
@@ -861,14 +995,71 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
 </style>
 
 <script>
-    const isRenewal     = <?php echo $renewal_license ? 'true' : 'false'; ?>;
-    const mpPublicKey   = <?php echo json_encode( $mp_public_key ); ?>;
-    let currentPriceFmt = <?php echo json_encode( $first_price ); ?>;
-    let mpInstance      = null;
-    let mpFieldsMounted = false;
-    let pollingInterval = null;
-    let pollingAttempts = 0;
-    const MAX_ATTEMPTS  = 72; // 72 x 5s = 6 minutos
+    const isRenewal         = <?php echo $renewal_license ? 'true' : 'false'; ?>;
+    const mpPublicKey       = <?php echo json_encode( $mp_public_key ); ?>;
+    const initialOrderState = <?php echo json_encode( $initial_order_state ); ?>;
+    const hasUrlPrefill     = <?php echo ( $prefill_plan_id > 0 || $prefill_name !== '' || $prefill_email !== '' || $prefill_cpf !== '' ) ? 'true' : 'false'; ?>;
+    const DRAFT_STORAGE_KEY = 'wpaip_checkout_draft_' + (isRenewal ? 'renewal' : 'new');
+    let currentPriceFmt     = <?php echo json_encode( $first_price ); ?>;
+    let mpInstance          = null;
+    let mpFieldsMounted     = false;
+    let pollingInterval     = null;
+    let pollingAttempts     = 0;
+    const MAX_ATTEMPTS      = 72; // 72 x 5s = 6 minutos
+
+    function saveCheckoutDraft() {
+        try {
+            const payload = {
+                plan_id: document.getElementById('plan_id')?.value || '',
+                payment_method: document.getElementById('payment_method')?.value || '',
+                name: document.getElementById('name')?.value || '',
+                email: isRenewal ? '' : (document.getElementById('email')?.value || ''),
+                cpfCnpj: document.getElementById('cpfCnpj')?.value || '',
+                phone: document.getElementById('phone')?.value || '',
+            };
+            sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+        } catch (e) {}
+    }
+
+    function clearCheckoutDraft() {
+        try {
+            sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+        } catch (e) {}
+    }
+
+    function restoreCheckoutDraft() {
+        if (initialOrderState || hasUrlPrefill) return;
+        try {
+            const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+            if (!raw) return;
+            const draft = JSON.parse(raw);
+            if (!draft || typeof draft !== 'object') return;
+
+            if (draft.plan_id) {
+                const targetCard = document.querySelector(`.plan-card[onclick*="selectPlanCard(this, ${parseInt(draft.plan_id, 10)},"]`);
+                if (targetCard) targetCard.click();
+            }
+            if (draft.payment_method === 'PIX' || draft.payment_method === 'CREDIT_CARD') {
+                setPaymentMethod(draft.payment_method);
+            }
+            ['name', 'email', 'cpfCnpj', 'phone'].forEach(function (id) {
+                const el = document.getElementById(id);
+                if (el && !el.readOnly && !el.value && draft[id]) {
+                    el.value = draft[id];
+                }
+            });
+        } catch (e) {}
+    }
+
+    function attachOrderTokenToUrl(orderToken) {
+        if (!orderToken || !window.history || !window.history.replaceState) return;
+        try {
+            const url = new URL(window.location.href);
+            url.search = '';
+            url.searchParams.set('order', orderToken);
+            window.history.replaceState({}, '', url.toString());
+        } catch (e) {}
+    }
 
     function getPayButtonLabel() {
         return (isRenewal ? 'Renovar Licença por R$ ' : 'Pagar R$ ') + currentPriceFmt;
@@ -914,6 +1105,7 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
         if (durationDays) {
             document.getElementById('display-cycle').innerText = 'Acesso de ' + durationDays + ' dias · 1 domínio';
         }
+        saveCheckoutDraft();
     }
 
     function promptPaymentChoice() {
@@ -940,6 +1132,7 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
             document.getElementById('card-fields').style.display = 'block';
             mountMpFieldsOnce();
         }
+        saveCheckoutDraft();
     }
 
     ['name', 'email', 'cpfCnpj', 'phone'].forEach(function (fieldId) {
@@ -951,7 +1144,10 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
             }
         };
         el.addEventListener('focus', warnIfMissing);
-        el.addEventListener('input', warnIfMissing);
+        el.addEventListener('input', function () {
+            warnIfMissing();
+            saveCheckoutDraft();
+        });
     });
 
     function revealKey(licenseKey) {
@@ -1074,53 +1270,12 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
                 return;
             }
 
-            document.getElementById('checkout-form-container').style.display = 'none';
-            document.getElementById('result-box').style.display = 'block';
-
-            if (data.license_key) {
-                revealKey(data.license_key);
-                return;
+            if (data.order_token) {
+                attachOrderTokenToUrl(data.order_token);
             }
+            clearCheckoutDraft();
 
-            if (data.pix) {
-                document.getElementById('pix-pending-area').style.display = 'block';
-                if (data.pix.encodedImage) {
-                    document.getElementById('pix-image').src = data.pix.encodedImage.startsWith('data:')
-                        ? data.pix.encodedImage
-                        : ('data:image/png;base64,' + data.pix.encodedImage);
-                } else if (data.pix.qrCodeUrl) {
-                    document.getElementById('pix-image').src = data.pix.qrCodeUrl;
-                }
-                document.getElementById('pix-payload').value = data.pix.payload;
-                startPolling(data.payment_id);
-            } else if (data.payment_link) {
-                document.getElementById('pix-pending-area').style.display = 'block';
-                document.getElementById('pix-image').style.display = 'none';
-                document.getElementById('pix-payload').style.display = 'none';
-                document.getElementById('pix-pending-area').innerHTML = `
-                    <h2 style="font-family:'Syne',sans-serif; font-size: 20px; color: #c4b5fd; margin-bottom: 6px;">Cobrança gerada com sucesso!</h2>
-                    <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 16px;">Clique no botão abaixo para concluir o seu pagamento. Esta tela atualizará automaticamente após a compensação.</p>
-                    <a href="${data.payment_link}" target="_blank" class="btn-submit" style="display:inline-block; text-align:center; text-decoration:none; margin-bottom:12px; padding:12px 20px;">🔗 Acessar Link de Pagamento</a>
-                    <div id="pix-status-msg" style="margin-top: 18px; font-size: 13px; color: var(--text-sub); display:flex; align-items:center; justify-content:center; gap:8px;">
-                        <span id="pix-spinner" style="display:inline-block; width:14px; height:14px; border:2px solid #7c3aed; border-top-color:transparent; border-radius:50%; animation: spin 0.8s linear infinite;"></span>
-                        Aguardando confirmação do pagamento...
-                    </div>
-                `;
-                startPolling(data.payment_id);
-            } else if (data.payment_id) {
-                document.getElementById('pix-pending-area').style.display = 'block';
-                document.getElementById('pix-image').style.display = 'none';
-                document.getElementById('pix-payload').style.display = 'none';
-                document.getElementById('pix-pending-area').innerHTML = `
-                    <h2 style="font-family:'Syne',sans-serif; font-size: 20px; color: #c4b5fd; margin-bottom: 6px;">Processando Pagamento...</h2>
-                    <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 16px;">Sua transação com cartão foi submetida e está sendo confirmada pela operadora.</p>
-                    <div id="pix-status-msg" style="margin-top: 18px; font-size: 13px; color: var(--text-sub); display:flex; align-items:center; justify-content:center; gap:8px;">
-                        <span id="pix-spinner" style="display:inline-block; width:14px; height:14px; border:2px solid #7c3aed; border-top-color:transparent; border-radius:50%; animation: spin 0.8s linear infinite;"></span>
-                        Aguardando confirmação do pagamento...
-                    </div>
-                `;
-                startPolling(data.payment_id);
-            }
+            showOrderResult(data);
         })
         .catch(() => {
             btn.disabled = false;
@@ -1129,6 +1284,81 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
             alertError.style.display = 'block';
         });
     });
+
+    function showOrderResult(data) {
+        document.getElementById('checkout-form-container').style.display = 'none';
+        document.getElementById('result-box').style.display = 'block';
+        document.getElementById('pix-pending-area').style.display = 'none';
+        document.getElementById('payment-confirmed-area').style.display = 'none';
+        document.getElementById('order-failed-area').style.display = 'none';
+
+        if (data.state === 'FAILED') {
+            document.getElementById('order-failed-area').style.display = 'block';
+            document.getElementById('order-failed-msg').innerText = data.message || 'Este pedido não está mais disponível.';
+            return;
+        }
+
+        if (data.license_key) {
+            revealKey(data.license_key);
+            return;
+        }
+
+        if (data.pix) {
+            document.getElementById('pix-pending-area').style.display = 'block';
+            if (data.pix.encodedImage) {
+                document.getElementById('pix-image').src = data.pix.encodedImage.startsWith('data:')
+                    ? data.pix.encodedImage
+                    : ('data:image/png;base64,' + data.pix.encodedImage);
+            } else if (data.pix.qrCodeUrl) {
+                document.getElementById('pix-image').src = data.pix.qrCodeUrl;
+            }
+            document.getElementById('pix-payload').value = data.pix.payload || '';
+            startPolling(data.payment_id);
+        } else if (data.payment_link) {
+            document.getElementById('pix-pending-area').style.display = 'block';
+            document.getElementById('pix-image').style.display = 'none';
+            document.getElementById('pix-payload').style.display = 'none';
+            document.getElementById('pix-pending-area').innerHTML = `
+                <h2 style="font-family:'Syne',sans-serif; font-size: 20px; color: #c4b5fd; margin-bottom: 6px;">Cobrança gerada com sucesso!</h2>
+                <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 16px;">Clique no botão abaixo para concluir o seu pagamento. Esta tela atualizará automaticamente após a compensação.</p>
+                <a href="${data.payment_link}" target="_blank" class="btn-submit" style="display:inline-block; text-align:center; text-decoration:none; margin-bottom:12px; padding:12px 20px;">🔗 Acessar Link de Pagamento</a>
+                <div id="pix-status-msg" style="margin-top: 18px; font-size: 13px; color: var(--text-sub); display:flex; align-items:center; justify-content:center; gap:8px;">
+                    <span id="pix-spinner" style="display:inline-block; width:14px; height:14px; border:2px solid #7c3aed; border-top-color:transparent; border-radius:50%; animation: spin 0.8s linear infinite;"></span>
+                    Aguardando confirmação do pagamento...
+                </div>
+            `;
+            startPolling(data.payment_id);
+        } else if (data.payment_id) {
+            document.getElementById('pix-pending-area').style.display = 'block';
+            document.getElementById('pix-image').style.display = 'none';
+            document.getElementById('pix-payload').style.display = 'none';
+            document.getElementById('pix-pending-area').innerHTML = `
+                <h2 style="font-family:'Syne',sans-serif; font-size: 20px; color: #c4b5fd; margin-bottom: 6px;">Processando Pagamento...</h2>
+                <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 16px;">Sua transação com cartão foi submetida e está sendo confirmada pela operadora.</p>
+                <div id="pix-status-msg" style="margin-top: 18px; font-size: 13px; color: var(--text-sub); display:flex; align-items:center; justify-content:center; gap:8px;">
+                    <span id="pix-spinner" style="display:inline-block; width:14px; height:14px; border:2px solid #7c3aed; border-top-color:transparent; border-radius:50%; animation: spin 0.8s linear infinite;"></span>
+                    Aguardando confirmação do pagamento...
+                </div>
+            `;
+            startPolling(data.payment_id);
+        }
+    }
+
+    function copyOrderLink(btn) {
+        navigator.clipboard.writeText(window.location.href).then(() => {
+            if (!btn) return;
+            const old = btn.innerText;
+            btn.innerText = '✓ Link copiado!';
+            setTimeout(() => { btn.innerText = old; }, 1600);
+        });
+    }
+
+    if (initialOrderState) {
+        clearCheckoutDraft();
+        showOrderResult(initialOrderState);
+    } else {
+        restoreCheckoutDraft();
+    }
 
     function copyKey(btn) {
         const key = document.getElementById('generated-key').innerText;
