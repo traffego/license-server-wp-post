@@ -169,7 +169,22 @@ if ( ! $authenticated ) {
                 <button type="submit" name="login">Entrar</button>
             </form>
         </div>
-        <script>lucide.createIcons();</script>
+        <script>
+        lucide.createIcons();
+        function copyOrderUrl(btn) {
+            var path = btn.getAttribute('data-order-path');
+            if (!path) return;
+            var fullUrl = new URL(path, window.location.href).href;
+            navigator.clipboard.writeText(fullUrl).then(function () {
+                var oldHtml = btn.innerHTML;
+                btn.textContent = 'Copiado!';
+                setTimeout(function () {
+                    btn.innerHTML = oldHtml;
+                    lucide.createIcons();
+                }, 1500);
+            });
+        }
+    </script>
     </body>
     </html>
     <?php
@@ -315,15 +330,16 @@ if ( isset( $_POST['save_mercadopago_settings'] ) ) {
 }
 
 // ── Dados para Renderização das Telas ─────────────────────────────────────────
-$search = $_GET['search'] ?? '';
-if ( ! empty( $search ) ) {
+$search = trim( $_GET['search'] ?? '' );
+if ( $search !== '' ) {
     $stmt = $db->prepare( "SELECT l.*, GROUP_CONCAT(a.domain SEPARATOR ', ') as domains 
                            FROM licenses l 
                            LEFT JOIN activations a ON l.id = a.license_id 
-                           WHERE l.license_key LIKE ? OR l.client_email LIKE ?
+                           WHERE l.license_key LIKE ? OR l.client_email LIKE ? OR l.asaas_subscription_id LIKE ? OR l.gateway_reference_id LIKE ?
                            GROUP BY l.id
                            ORDER BY l.id DESC" );
-    $stmt->execute( [ "%$search%", "%$search%" ] );
+    $like = "%{$search}%";
+    $stmt->execute( [ $like, $like, $like, $like ] );
 } else {
     $stmt = $db->query( "SELECT l.*, GROUP_CONCAT(a.domain SEPARATOR ', ') as domains 
                          FROM licenses l 
@@ -775,7 +791,7 @@ function esc_html( $str ) {
                     </h2>
                     <form action="index.php" method="GET" style="display: flex; gap: 8px;">
                         <input type="hidden" name="view" value="licenses">
-                        <input type="text" name="search" placeholder="Buscar chave ou e-mail..." value="<?php echo esc_html( $search ); ?>" style="width: 260px;">
+                        <input type="text" name="search" placeholder="Buscar chave, e-mail ou MP-..." value="<?php echo esc_html( $search ); ?>" style="width: 260px;">
                         <button type="submit" class="btn btn-secondary">
                             <i data-lucide="search"></i>
                         </button>
@@ -843,7 +859,20 @@ function esc_html( $str ) {
                                             </form>
                                         </td>
                                         <td>
-                                            <div style="display: flex; gap: 6px;">
+                                            <?php
+                                            $order_ref   = wpaip_license_order_ref( $lic );
+                                            $order_path  = $order_ref !== '' ? ( 'checkout.php?order=' . rawurlencode( wpaip_make_order_token( $order_ref ) ) ) : '';
+                                            ?>
+                                            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                                                <?php if ( $order_path !== '' ): ?>
+                                                    <a href="<?php echo esc_html( $order_path ); ?>" target="_blank" rel="noopener" class="btn btn-secondary" style="padding: 6px 10px; font-size: 12px;" title="Abrir página do pedido">
+                                                        <i data-lucide="external-link" style="width: 14px; height: 14px;"></i>
+                                                        Pedido
+                                                    </a>
+                                                    <button type="button" class="btn btn-secondary" style="padding: 6px 10px; font-size: 12px;" title="Copiar link do pedido" data-order-path="<?php echo esc_html( $order_path ); ?>" onclick="copyOrderUrl(this)">
+                                                        <i data-lucide="copy" style="width: 14px; height: 14px;"></i>
+                                                    </button>
+                                                <?php endif; ?>
                                                 <a href="index.php?view=licenses&clear_domains=<?php echo $lic['id']; ?>" class="btn btn-secondary" style="padding: 6px 10px; font-size: 12px;" title="Resetar Domínio" onclick="return confirm('Liberar domínios da licença?')">
                                                     <i data-lucide="refresh-cw" style="width: 14px; height: 14px;"></i>
                                                     Reset
@@ -864,6 +893,21 @@ function esc_html( $str ) {
 
     </div>
 
-    <script>lucide.createIcons();</script>
+    <script>
+        lucide.createIcons();
+        function copyOrderUrl(btn) {
+            var path = btn.getAttribute('data-order-path');
+            if (!path) return;
+            var fullUrl = new URL(path, window.location.href).href;
+            navigator.clipboard.writeText(fullUrl).then(function () {
+                var oldHtml = btn.innerHTML;
+                btn.textContent = 'Copiado!';
+                setTimeout(function () {
+                    btn.innerHTML = oldHtml;
+                    lucide.createIcons();
+                }, 1500);
+            });
+        }
+    </script>
 </body>
 </html>

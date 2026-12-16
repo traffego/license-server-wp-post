@@ -21,46 +21,6 @@ if ( ! function_exists( 'esc_html' ) ) {
 }
 
 /**
- * Gera um token HMAC assinado para o link próprio do pedido (?order=...).
- */
-function wpaip_order_secret(): string {
-    if ( defined( 'JWT_SECRET' ) && JWT_SECRET !== '' ) {
-        return (string) JWT_SECRET;
-    }
-    return hash( 'sha256', ( defined( 'DB_NAME' ) ? DB_NAME : '' ) . '|' . ( defined( 'DB_PASS' ) ? DB_PASS : '' ) );
-}
-
-function wpaip_make_order_token( string $payment_ref ): string {
-    $payload = rtrim( strtr( base64_encode( $payment_ref ), '+/', '-_' ), '=' );
-    $sig     = hash_hmac( 'sha256', $payload, wpaip_order_secret() );
-    return $payload . '.' . $sig;
-}
-
-/**
- * Valida e decodifica o token HMAC do parâmetro ?order=... retornando o identificador (ex.: MP-PAY-...).
- */
-function wpaip_verify_order_token( string $token ): ?string {
-    $parts = explode( '.', $token, 2 );
-    if ( count( $parts ) !== 2 ) {
-        return null;
-    }
-    [ $payload, $sig ] = $parts;
-    if ( $payload === '' || $sig === '' ) {
-        return null;
-    }
-    $expected = hash_hmac( 'sha256', $payload, wpaip_order_secret() );
-    if ( ! hash_equals( $expected, $sig ) ) {
-        return null;
-    }
-    $pad = ( 4 - ( strlen( $payload ) % 4 ) ) % 4;
-    $raw = base64_decode( strtr( $payload, '-_', '+/' ) . str_repeat( '=', $pad ), true );
-    if ( $raw === false || $raw === '' ) {
-        return null;
-    }
-    return $raw;
-}
-
-/**
  * Cria ou atualiza a licença gerada no checkout preservando renovações e validade.
  */
 function save_checkout_license(
@@ -298,10 +258,19 @@ if ( $param_order !== '' ) {
     if ( $order_ref === null ) {
         $order_warning = 'Link do pedido inválido ou expirado. Você pode iniciar um novo pedido abaixo.';
     } else {
-        $mp_id = preg_replace( '/^MP-(PAY|SUB)-/', '', $order_ref );
-        $stmt  = $db->prepare( "SELECT * FROM licenses WHERE gateway_reference_id = ? OR asaas_subscription_id = ? LIMIT 1" );
-        $stmt->execute( [ $mp_id, $order_ref ] );
-        $order_lic = $stmt->fetch();
+        $order_lic = null;
+        $mp_id     = '';
+
+        if ( preg_match( '/^LIC-(\d+)$/', $order_ref, $lic_match ) ) {
+            $stmt = $db->prepare( "SELECT * FROM licenses WHERE id = ? LIMIT 1" );
+            $stmt->execute( [ (int) $lic_match[1] ] );
+            $order_lic = $stmt->fetch();
+        } else {
+            $mp_id = preg_replace( '/^MP-(PAY|SUB)-/', '', $order_ref );
+            $stmt  = $db->prepare( "SELECT * FROM licenses WHERE gateway_reference_id = ? OR asaas_subscription_id = ? LIMIT 1" );
+            $stmt->execute( [ $mp_id, $order_ref ] );
+            $order_lic = $stmt->fetch();
+        }
 
         if ( ! $order_lic ) {
             $order_warning = 'Pedido não localizado no servidor. Você pode iniciar um novo pedido abaixo.';

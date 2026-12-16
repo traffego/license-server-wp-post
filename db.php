@@ -303,3 +303,62 @@ function sync_and_validate_license( PDO $db, array &$license ): void {
         $license['status'] = 'EXPIRED';
     }
 }
+
+/**
+ * Retorna a chave secreta usada para assinar links de pedido (?order=...).
+ */
+function wpaip_order_secret(): string {
+    if ( defined( 'JWT_SECRET' ) && JWT_SECRET !== '' ) {
+        return (string) JWT_SECRET;
+    }
+    return hash( 'sha256', ( defined( 'DB_NAME' ) ? DB_NAME : '' ) . '|' . ( defined( 'DB_PASS' ) ? DB_PASS : '' ) );
+}
+
+/**
+ * Retorna o identificador canônico de pedido de um registro em licenses.
+ */
+function wpaip_license_order_ref( array $license ): string {
+    $sub = trim( (string) ( $license['asaas_subscription_id'] ?? '' ) );
+    if ( str_starts_with( $sub, 'MP-PAY-' ) || str_starts_with( $sub, 'MP-SUB-' ) ) {
+        return $sub;
+    }
+    $gw_ref = trim( (string) ( $license['gateway_reference_id'] ?? '' ) );
+    if ( $gw_ref !== '' ) {
+        return 'MP-PAY-' . $gw_ref;
+    }
+    $id = (int) ( $license['id'] ?? 0 );
+    return $id > 0 ? ( 'LIC-' . $id ) : '';
+}
+
+/**
+ * Gera um token HMAC não sequencial para o link do pedido (?order=...).
+ */
+function wpaip_make_order_token( string $order_ref ): string {
+    $payload = rtrim( strtr( base64_encode( $order_ref ), '+/', '-_' ), '=' );
+    $sig     = hash_hmac( 'sha256', $payload, wpaip_order_secret() );
+    return $payload . '.' . $sig;
+}
+
+/**
+ * Valida e decodifica o token HMAC do parâmetro ?order=... retornando a referência original.
+ */
+function wpaip_verify_order_token( string $token ): ?string {
+    $parts = explode( '.', $token, 2 );
+    if ( count( $parts ) !== 2 ) {
+        return null;
+    }
+    [ $payload, $sig ] = $parts;
+    if ( $payload === '' || $sig === '' ) {
+        return null;
+    }
+    $expected = hash_hmac( 'sha256', $payload, wpaip_order_secret() );
+    if ( ! hash_equals( $expected, $sig ) ) {
+        return null;
+    }
+    $pad = ( 4 - ( strlen( $payload ) % 4 ) ) % 4;
+    $raw = base64_decode( strtr( $payload, '-_', '+/' ) . str_repeat( '=', $pad ), true );
+    if ( $raw === false || $raw === '' ) {
+        return null;
+    }
+    return $raw;
+}
