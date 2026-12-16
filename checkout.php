@@ -4,6 +4,11 @@
  * Permite compra de nova licença ou renovação de licença existente via PIX ou Cartão.
  */
 
+if ( ! file_exists( __DIR__ . '/config.php' ) ) {
+    http_response_code( 503 );
+    exit( 'Servidor de licenças ainda não instalado. Acesse /install/index.php para concluir a instalação.' );
+}
+
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/mercadopago.php';

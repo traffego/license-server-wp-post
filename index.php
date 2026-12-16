@@ -5,6 +5,10 @@
  */
 
 session_start();
+if ( ! file_exists( __DIR__ . '/config.php' ) ) {
+    header( 'Location: install/index.php' );
+    exit;
+}
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/mercadopago.php';
