@@ -1052,9 +1052,9 @@ h1, h2, h3 { font-family: var(--font-head); line-height: 1.15; }
 }
 .plan-cards {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: 8px;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 .plan-card {
   display: flex;
@@ -1103,6 +1103,62 @@ h1, h2, h3 { font-family: var(--font-head); line-height: 1.15; }
 .plan-price strong {
   color: var(--text);
   font-weight: 700;
+}
+
+/* Seletor discreto de forma de pagamento */
+.lp-pay-box {
+  margin-bottom: 16px;
+  padding: 10px;
+  border-radius: var(--r);
+  border: 1px solid transparent;
+  transition: border-color 0.15s, background 0.15s;
+}
+.lp-pay-box.needs-choice {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.06);
+}
+.lp-pay-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.lp-pay-btn {
+  padding: 10px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  color: var(--text-2);
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.lp-pay-btn span {
+  font-weight: 400;
+  color: var(--text-3);
+  font-size: 0.72rem;
+}
+.lp-pay-btn:hover {
+  border-color: var(--text-3);
+  color: var(--text);
+}
+.lp-pay-btn--selected {
+  border-color: var(--accent);
+  background: rgba(109, 90, 248, 0.12);
+  color: var(--text);
+}
+.lp-pay-btn--selected span {
+  color: #c4b5fd;
+}
+.lp-pay-prompt {
+  margin-top: 7px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #fcd34d;
+}
+@media (max-width: 440px) {
+  .lp-pay-options { grid-template-columns: 1fr; }
 }
 
 /* Formulário CTA */

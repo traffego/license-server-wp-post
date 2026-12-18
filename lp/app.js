@@ -68,82 +68,107 @@
     });
   });
 
-  /* ── Seleção de plano ────────────────────────────────────────── */
-  const planInput   = document.getElementById('selected-plan-id');
-  const planCards   = document.querySelectorAll('.plan-card');
-  const planTitle   = document.getElementById('cta-plan-title');
-  const planList    = document.getElementById('cta-plan-includes');
+  /* ── Seleção de plano (dados reais vindos do banco) ─────────── */
+  const planInput      = document.getElementById('selected-plan-id');
+  const planCards      = document.querySelectorAll('.plan-card');
+  const planTitle      = document.getElementById('cta-plan-title');
+  const planList       = document.getElementById('cta-plan-includes');
+  const submitBtn      = document.getElementById('cta-submit-btn');
 
-  const PLAN_DETAILS = {
-    '1': {
-      title: 'Plano Mensal Starter.<br>30 dias de acesso.',
-      includes: [
-        '✓ Acesso a todos os provedores de texto e imagem',
-        '✓ Uso em 1 site WordPress',
-        '✓ Atualizações incluídas no período',
-        '✓ Garantia incondicional de 7 dias'
-      ]
-    },
-    '2': {
-      title: 'Plano Trimestral Pro.<br>90 dias de acesso.',
-      includes: [
-        '✓ Economia de 13% em relação ao plano mensal',
-        '✓ Acesso a todos os provedores de texto e imagem',
-        '✓ Uso em 1 site WordPress',
-        '✓ Atualizações incluídas no período',
-        '✓ Garantia incondicional de 7 dias'
-      ]
-    },
-    '3': {
-      title: 'Plano Anual Agência.<br>365 dias de acesso.',
-      includes: [
-        '✓ Maior economia (~R$ 33,25 por mês)',
-        '✓ Acesso a todos os provedores de texto e imagem',
-        '✓ Uso em 1 site WordPress',
-        '✓ Atualizações incluídas no período',
-        '✓ Garantia incondicional de 7 dias'
-      ]
-    }
-  };
-
-  function updatePlanDisplay(planId) {
-    const data = PLAN_DETAILS[planId];
-    if (!data) return;
+  function updatePlanDisplay(card) {
+    if (!card) return;
+    const planName   = card.dataset.planName || 'Post Fácil I.A.';
+    const duration   = parseInt(card.dataset.duration || '30', 10);
+    const priceBr    = card.dataset.priceBr || '';
+    const savingsPct = parseInt(card.dataset.savingsPct || '0', 10);
 
     if (planTitle) {
-      planTitle.innerHTML = data.title;
+      planTitle.textContent = '';
+      planTitle.appendChild(document.createTextNode(planName + '.'));
+      planTitle.appendChild(document.createElement('br'));
+      planTitle.appendChild(document.createTextNode(duration + ' dias de acesso.'));
     }
+
     if (planList) {
-      planList.innerHTML = data.includes.map(item => `<li>${item}</li>`).join('');
+      const items = [];
+      if (savingsPct >= 5) {
+        items.push(`✓ Economia de ${savingsPct}% em relação ao ciclo menor`);
+      }
+      items.push(
+        '✓ Acesso a todos os provedores de texto e imagem',
+        '✓ Uso em 1 site WordPress (trocável no painel)',
+        `✓ Atualizações incluídas por ${duration} dias`,
+        '✓ Garantia incondicional de 7 dias'
+      );
+      planList.textContent = '';
+      items.forEach((text) => {
+        const li = document.createElement('li');
+        li.textContent = text;
+        planList.appendChild(li);
+      });
+    }
+
+    if (submitBtn && priceBr) {
+      submitBtn.dataset.baseLabel = 'Continuar para pagamento · R$ ' + priceBr;
+      if (!submitBtn.disabled) {
+        submitBtn.textContent = submitBtn.dataset.baseLabel;
+      }
     }
   }
 
   planCards.forEach((card) => {
     card.addEventListener('click', () => {
-      // Remover seleção anterior
       planCards.forEach((c) => {
         c.classList.remove('plan-card--selected');
         c.setAttribute('aria-pressed', 'false');
       });
 
-      // Selecionar o clicado
       card.classList.add('plan-card--selected');
       card.setAttribute('aria-pressed', 'true');
 
-      const planId = card.dataset.planId;
+      if (planInput) planInput.value = card.dataset.planId || '';
+      updatePlanDisplay(card);
+    });
+  });
 
-      // Atualizar o hidden input
-      if (planInput) planInput.value = planId;
+  if (planCards.length) {
+    const initialCard = document.querySelector('.plan-card--selected') || planCards[0];
+    updatePlanDisplay(initialCard);
+  }
 
-      // Atualizar texto e vantagens à esquerda
-      updatePlanDisplay(planId);
+  /* ── Forma de pagamento na landing ───────────────────────────── */
+  const payBox    = document.getElementById('lp-pay-box');
+  const payPrompt = document.getElementById('lp-pay-prompt');
+  const payInput  = document.getElementById('selected-payment-method');
+  const payBtns   = document.querySelectorAll('.lp-pay-btn');
+
+  function promptPaymentChoice() {
+    if (payBox) payBox.classList.add('needs-choice');
+    if (payPrompt) payPrompt.hidden = false;
+  }
+
+  function setPaymentMethod(method) {
+    if (payInput) payInput.value = method;
+    if (payBox) payBox.classList.remove('needs-choice');
+    if (payPrompt) payPrompt.hidden = true;
+    payBtns.forEach((btn) => {
+      const active = btn.dataset.method === method;
+      btn.classList.toggle('lp-pay-btn--selected', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  payBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setPaymentMethod(btn.dataset.method || '');
+      clearError();
     });
   });
 
   /* ── CTA Form — valida e redireciona para checkout ───────────── */
   const form   = document.getElementById('cta-form');
   const errBox = document.getElementById('cta-form-error');
-  const submit = document.getElementById('cta-submit-btn');
+  const submit = submitBtn;
 
   function showError(msg) {
     if (!errBox) return;
@@ -161,12 +186,20 @@
       e.preventDefault();
       clearError();
 
+      const method = payInput ? payInput.value : '';
+      if (method !== 'PIX' && method !== 'CREDIT_CARD') {
+        promptPaymentChoice();
+        showError('Escolha a forma de pagamento (PIX ou Cartão) antes de continuar.');
+        if (payBox) payBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+
       const name  = form.querySelector('#f-name');
       const email = form.querySelector('#f-email');
       const cpf   = form.querySelector('#f-cpf');
       const phone = form.querySelector('#f-phone');
 
-      if (!name.value.trim() || name.value.trim().split(' ').length < 2) {
+      if (!name.value.trim() || name.value.trim().split(/\s+/).length < 2) {
         name.setAttribute('aria-invalid', 'true');
         name.focus();
         showError('Informe seu nome completo (nome e sobrenome).');
@@ -183,7 +216,7 @@
       email.removeAttribute('aria-invalid');
 
       const cpfClean = cpf.value.replace(/\D/g, '');
-      if (cpfClean.length < 11) {
+      if (cpfClean.length !== 11 && cpfClean.length !== 14) {
         cpf.setAttribute('aria-invalid', 'true');
         cpf.focus();
         showError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.');
@@ -191,30 +224,39 @@
       }
       cpf.removeAttribute('aria-invalid');
 
+      const defaultLabel = (submit && submit.dataset.baseLabel) ? submit.dataset.baseLabel : 'Ir para o checkout';
       submit.disabled = true;
       submit.textContent = 'Redirecionando…';
 
       const params = new URLSearchParams({
-        name:    name.value.trim(),
-        email:   email.value.trim(),
-        cpfCnpj: cpfClean,
-        phone:   phone.value.replace(/\D/g, ''),
-        plan_id: planInput ? planInput.value : '1',
+        name:           name.value.trim(),
+        email:          email.value.trim(),
+        cpfCnpj:        cpfClean,
+        phone:          phone.value.replace(/\D/g, ''),
+        plan_id:        planInput ? planInput.value : '',
+        payment_method: method,
       });
 
       window.open(CHECKOUT + '?' + params.toString(), '_blank', 'noopener');
 
       setTimeout(() => {
         submit.disabled = false;
-        submit.textContent = 'Ir para o checkout';
+        submit.textContent = defaultLabel;
       }, 1500);
     });
 
-    // Limpar erro ao corrigir campo
     form.querySelectorAll('input').forEach((input) => {
+      const warnPayment = () => {
+        const method = payInput ? payInput.value : '';
+        if (method !== 'PIX' && method !== 'CREDIT_CARD') {
+          promptPaymentChoice();
+        }
+      };
+      input.addEventListener('focus', warnPayment);
       input.addEventListener('input', () => {
         input.removeAttribute('aria-invalid');
         clearError();
+        warnPayment();
       });
     });
   }

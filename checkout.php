@@ -9,6 +9,9 @@ if ( ! file_exists( __DIR__ . '/config.php' ) ) {
     exit( 'Servidor de licenças ainda não instalado. Acesse /install/index.php para concluir a instalação.' );
 }
 
+header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
+header( 'Pragma: no-cache' );
+
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/mercadopago.php';
@@ -77,8 +80,8 @@ if ( $_SERVER['REQUEST_METHOD'] === 'POST' && isset( $_POST['action'] ) && $_POS
     $plan_id        = (int) ( $_POST['plan_id'] ?? 0 );
     $renewal_key    = trim( $_POST['renewal_key'] ?? '' );
 
-    if ( empty( $name ) || ! $email || empty( $cpfCnpj ) ) {
-        echo json_encode( [ 'success' => false, 'message' => 'Por favor, preencha Nome, E-mail e CPF/CNPJ válidos.' ] );
+    if ( empty( $name ) || ! $email || ! in_array( strlen( $cpfCnpj ), [ 11, 14 ], true ) ) {
+        echo json_encode( [ 'success' => false, 'message' => 'Por favor, preencha Nome Completo, E-mail e CPF (11 dígitos) ou CNPJ (14 dígitos) válidos.' ] );
         exit;
     }
 
@@ -342,11 +345,13 @@ if ( ! empty( $param_key ) ) {
 }
 
 // ── Parâmetros pré-preenchidos vindos da Landing Page ────────────────────────
-$prefill_name    = htmlspecialchars( trim( $_GET['name']    ?? '' ), ENT_QUOTES, 'UTF-8' );
-$prefill_email   = filter_var( trim( $_GET['email']   ?? '' ), FILTER_SANITIZE_EMAIL );
-$prefill_cpf     = preg_replace( '/\D/', '', $_GET['cpfCnpj'] ?? '' );
-$prefill_phone   = preg_replace( '/\D/', '', $_GET['phone']   ?? '' );
-$prefill_plan_id = (int) ( $_GET['plan_id'] ?? 0 );
+$prefill_name           = htmlspecialchars( trim( $_GET['name']    ?? '' ), ENT_QUOTES, 'UTF-8' );
+$prefill_email          = filter_var( trim( $_GET['email']   ?? '' ), FILTER_SANITIZE_EMAIL );
+$prefill_cpf            = preg_replace( '/\D/', '', $_GET['cpfCnpj'] ?? '' );
+$prefill_phone          = preg_replace( '/\D/', '', $_GET['phone']   ?? '' );
+$prefill_plan_id        = (int) ( $_GET['plan_id'] ?? 0 );
+$raw_prefill_method     = strtoupper( trim( (string) ( $_GET['payment_method'] ?? '' ) ) );
+$prefill_payment_method = in_array( $raw_prefill_method, [ 'PIX', 'CREDIT_CARD' ], true ) ? $raw_prefill_method : '';
 
 
 $first_price      = ! empty( $plans[0]['price'] ) ? number_format( (float) $plans[0]['price'], 2, ',', '.' ) : '49,90';
@@ -966,8 +971,9 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
 <script>
     const isRenewal         = <?php echo $renewal_license ? 'true' : 'false'; ?>;
     const mpPublicKey       = <?php echo json_encode( $mp_public_key ); ?>;
-    const initialOrderState = <?php echo json_encode( $initial_order_state ); ?>;
-    const hasUrlPrefill     = <?php echo ( $prefill_plan_id > 0 || $prefill_name !== '' || $prefill_email !== '' || $prefill_cpf !== '' ) ? 'true' : 'false'; ?>;
+    const initialOrderState    = <?php echo json_encode( $initial_order_state ); ?>;
+    const prefillPaymentMethod = <?php echo json_encode( $prefill_payment_method ); ?>;
+    const hasUrlPrefill        = <?php echo ( $prefill_plan_id > 0 || $prefill_name !== '' || $prefill_email !== '' || $prefill_cpf !== '' || $prefill_payment_method !== '' ) ? 'true' : 'false'; ?>;
     const DRAFT_STORAGE_KEY = 'wpaip_checkout_draft_' + (isRenewal ? 'renewal' : 'new');
     let currentPriceFmt     = <?php echo json_encode( $first_price ); ?>;
     let mpInstance          = null;
@@ -1325,6 +1331,8 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
     if (initialOrderState) {
         clearCheckoutDraft();
         showOrderResult(initialOrderState);
+    } else if (prefillPaymentMethod === 'PIX' || prefillPaymentMethod === 'CREDIT_CARD') {
+        setPaymentMethod(prefillPaymentMethod);
     } else {
         restoreCheckoutDraft();
     }
