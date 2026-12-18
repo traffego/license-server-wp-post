@@ -602,6 +602,12 @@ function esc_html( $str ) {
                     Mercado Pago
                 </a>
             </li>
+            <li class="nav-item <?php echo $view === 'email' ? 'active' : ''; ?>">
+                <a href="index.php?view=email">
+                    <i data-lucide="mail"></i>
+                    Confirmação e E-mail
+                </a>
+            </li>
         </ul>
 
         <a href="?logout=1" class="nav-logout">
@@ -827,12 +833,19 @@ function esc_html( $str ) {
                 </div>
             </div>
 
+        <?php elseif ( $view === 'email' ): ?>
+            <!-- ── PÁGINA 4: CONFIRMAÇÃO DE CHAVE E E-MAIL (SMTP) ─────────────── -->
+            <div class="page-title">
+                <i data-lucide="mail" style="color: var(--accent);"></i>
+                Confirmação de Chave e E-mail (SMTP)
+            </div>
+
             <?php
             $smtp_cfg      = WpaipMailer::get_config();
             $smtp_ready    = WpaipMailer::is_configured();
             $has_smtp_pass = $smtp_cfg['pass'] !== '';
             ?>
-            <div class="card" style="margin-top: 24px;">
+            <div class="card">
                 <div class="card-header">
                     <h2>
                         <i data-lucide="mail" style="color: var(--accent);"></i>
@@ -844,7 +857,7 @@ function esc_html( $str ) {
                 </div>
 
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 28px; align-items: start;">
-                    <form method="POST">
+                    <form method="POST" action="index.php?view=email">
                         <div class="form-group">
                             <label for="smtp_host">Servidor SMTP (Host)</label>
                             <input type="text" id="smtp_host" name="smtp_host" value="<?php echo esc_html( $smtp_cfg['host'] ); ?>" placeholder="smtp.hostinger.com">
@@ -900,7 +913,7 @@ function esc_html( $str ) {
                             <span style="display:block; margin-top:8px; font-size:12px;">Dica: use autenticação obrigatória com o remetente (<code style="color:#c4b5fd;">From</code>) igual ao usuário SMTP.</span>
                         </div>
 
-                        <form method="POST" style="background: rgba(255,255,255,0.02); border: 1px solid var(--card-border); border-radius: 14px; padding: 18px;">
+                        <form method="POST" action="index.php?view=email" style="background: rgba(255,255,255,0.02); border: 1px solid var(--card-border); border-radius: 14px; padding: 18px;">
                             <div class="form-group" style="margin-bottom: 14px;">
                                 <label for="smtp_test_email">Testar Envio Real (Destino)</label>
                                 <input type="email" id="smtp_test_email" name="smtp_test_email" value="<?php echo esc_html( $smtp_cfg['user'] ); ?>" placeholder="seu-email@exemplo.com" required>
