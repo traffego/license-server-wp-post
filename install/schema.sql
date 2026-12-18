@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS `licenses` (
     `asaas_customer_id` VARCHAR(100) DEFAULT NULL,
     `asaas_subscription_id` VARCHAR(100) DEFAULT NULL,
     `last_credited_ref` VARCHAR(150) DEFAULT NULL,
+    `last_emailed_ref` VARCHAR(150) DEFAULT NULL,
     `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -61,4 +62,10 @@ INSERT IGNORE INTO `settings` (`key_name`, `key_value`) VALUES
 ('active_gateway', 'mercadopago'),
 ('mercadopago_public_key', ''),
 ('mercadopago_access_token', ''),
-('mercadopago_webhook_secret', '');
+('mercadopago_webhook_secret', ''),
+('smtp_host', ''),
+('smtp_port', '465'),
+('smtp_encryption', 'ssl'),
+('smtp_user', ''),
+('smtp_pass', ''),
+('smtp_from_name', 'Post Fácil I.A.');

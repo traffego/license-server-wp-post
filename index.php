@@ -349,6 +349,8 @@ if ( isset( $_GET['edit_plan'] ) ) {
     $edit_plan_data = $stmt->fetch();
 }
 
+require_once __DIR__ . '/mailer.php';
+
 // ── Handlers de Configurações ─────────────────────────────────────────────────
 if ( isset( $_POST['save_mercadopago_settings'] ) ) {
     $mp_pub    = trim( $_POST['mercadopago_public_key'] ?? '' );
@@ -363,6 +365,64 @@ if ( isset( $_POST['save_mercadopago_settings'] ) ) {
         $message = "Configurações do Mercado Pago salvas com sucesso.";
     } catch ( Exception $e ) {
         $error = "Erro ao salvar Mercado Pago: " . $e->getMessage();
+    }
+}
+
+if ( isset( $_POST['save_smtp_settings'] ) ) {
+    $smtp_host      = trim( (string) ( $_POST['smtp_host'] ?? '' ) );
+    $smtp_port      = (int) ( $_POST['smtp_port'] ?? 465 );
+    $smtp_enc       = strtolower( trim( (string) ( $_POST['smtp_encryption'] ?? 'ssl' ) ) );
+    $smtp_user      = trim( (string) ( $_POST['smtp_user'] ?? '' ) );
+    $smtp_pass_in   = (string) ( $_POST['smtp_pass'] ?? '' );
+    $smtp_from_name = trim( (string) ( $_POST['smtp_from_name'] ?? 'Post Fácil I.A.' ) ) ?: 'Post Fácil I.A.';
+    $clear_pass     = ! empty( $_POST['clear_smtp_pass'] );
+
+    if ( $smtp_port <= 0 || $smtp_port > 65535 ) {
+        $smtp_port = 465;
+    }
+    if ( ! in_array( $smtp_enc, [ 'ssl', 'tls', 'none' ], true ) ) {
+        $smtp_enc = ( $smtp_port === 465 ) ? 'ssl' : 'tls';
+    }
+
+    if ( $smtp_user !== '' && ! filter_var( $smtp_user, FILTER_VALIDATE_EMAIL ) ) {
+        $error = "Informe um endereço de e-mail válido no campo Usuário SMTP (remetente).";
+    } else {
+        try {
+            set_setting( 'smtp_host', $smtp_host );
+            set_setting( 'smtp_port', (string) $smtp_port );
+            set_setting( 'smtp_encryption', $smtp_enc );
+            set_setting( 'smtp_user', $smtp_user );
+            set_setting( 'smtp_from_name', $smtp_from_name );
+
+            if ( $clear_pass ) {
+                set_setting( 'smtp_pass', '' );
+            } elseif ( $smtp_pass_in !== '' ) {
+                set_setting( 'smtp_pass', $smtp_pass_in );
+            }
+
+            $message = "Configurações de SMTP salvas com sucesso.";
+        } catch ( Exception $e ) {
+            $error = "Erro ao salvar configurações de SMTP: " . $e->getMessage();
+        }
+    }
+}
+
+if ( isset( $_POST['test_smtp_settings'] ) ) {
+    $test_to = filter_var( trim( (string) ( $_POST['smtp_test_email'] ?? '' ) ), FILTER_VALIDATE_EMAIL );
+    if ( ! $test_to ) {
+        $error = "Informe um e-mail de destino válido para enviar o teste SMTP.";
+    } else {
+        $mail_res = WpaipMailer::send(
+            $test_to,
+            'Teste SMTP — Post Fácil I.A.',
+            '<div style="font-family:Arial,sans-serif;padding:20px;background:#0b0813;color:#f8fafc;border-radius:12px;"><h2>Conexão SMTP validada!</h2><p>O painel de licenças do <strong>Post Fácil I.A.</strong> conseguiu autenticar e enviar este e-mail com sucesso.</p></div>',
+            "Conexão SMTP validada!\nO painel de licenças do Post Fácil I.A. enviou este e-mail com sucesso."
+        );
+        if ( ! empty( $mail_res['success'] ) ) {
+            $message = "E-mail de teste enviado para " . $test_to . " com sucesso!";
+        } else {
+            $error = "Falha no envio SMTP: " . ( $mail_res['message'] ?? 'erro desconhecido' );
+        }
     }
 }
 
@@ -763,6 +823,93 @@ function esc_html( $str ) {
                             <i data-lucide="external-link"></i>
                             Abrir Checkout
                         </a>
+                    </div>
+                </div>
+            </div>
+
+            <?php
+            $smtp_cfg      = WpaipMailer::get_config();
+            $smtp_ready    = WpaipMailer::is_configured();
+            $has_smtp_pass = $smtp_cfg['pass'] !== '';
+            ?>
+            <div class="card" style="margin-top: 24px;">
+                <div class="card-header">
+                    <h2>
+                        <i data-lucide="mail" style="color: var(--accent);"></i>
+                        E-mail Transacional e Proteção de Pedidos (SMTP)
+                    </h2>
+                    <span class="badge <?php echo $smtp_ready ? 'badge-active' : 'badge-inactive'; ?>">
+                        <?php echo $smtp_ready ? 'SMTP Ativo' : 'Não Configurado'; ?>
+                    </span>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 28px; align-items: start;">
+                    <form method="POST">
+                        <div class="form-group">
+                            <label for="smtp_host">Servidor SMTP (Host)</label>
+                            <input type="text" id="smtp_host" name="smtp_host" value="<?php echo esc_html( $smtp_cfg['host'] ); ?>" placeholder="smtp.hostinger.com">
+                        </div>
+
+                        <div style="display: grid; grid-template-columns: 120px 1fr; gap: 14px;">
+                            <div class="form-group">
+                                <label for="smtp_port">Porta</label>
+                                <input type="number" id="smtp_port" name="smtp_port" value="<?php echo (int) $smtp_cfg['port']; ?>" min="1" max="65535" placeholder="465">
+                            </div>
+                            <div class="form-group">
+                                <label for="smtp_encryption">Segurança</label>
+                                <select id="smtp_encryption" name="smtp_encryption">
+                                    <option value="ssl" <?php selected( $smtp_cfg['encryption'], 'ssl' ); ?>>SSL (Porta 465)</option>
+                                    <option value="tls" <?php selected( $smtp_cfg['encryption'], 'tls' ); ?>>STARTTLS (Porta 587)</option>
+                                    <option value="none" <?php selected( $smtp_cfg['encryption'], 'none' ); ?>>Sem criptografia</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="smtp_user">Usuário SMTP (também usado como Remetente / From)</label>
+                            <input type="email" id="smtp_user" name="smtp_user" value="<?php echo esc_html( $smtp_cfg['user'] ); ?>" placeholder="no-reply@seu-dominio.com.br" autocomplete="username">
+                        </div>
+
+                        <div class="form-group">
+                            <label for="smtp_pass">Senha SMTP</label>
+                            <input type="password" id="smtp_pass" name="smtp_pass" value="" autocomplete="new-password" placeholder="<?php echo $has_smtp_pass ? 'Senha salva no banco (deixe vazio para manter)' : 'Digite a senha da conta SMTP'; ?>">
+                            <?php if ( $has_smtp_pass ): ?>
+                                <label style="display:inline-flex; align-items:center; gap:8px; margin-top:8px; text-transform:none; letter-spacing:0; font-weight:500; cursor:pointer;">
+                                    <input type="checkbox" name="clear_smtp_pass" value="1" style="width:auto; padding:0;">
+                                    Remover senha salva atualmente
+                                </label>
+                            <?php endif; ?>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="smtp_from_name">Nome de Exibição do Remetente</label>
+                            <input type="text" id="smtp_from_name" name="smtp_from_name" value="<?php echo esc_html( $smtp_cfg['from_name'] ); ?>" placeholder="Post Fácil I.A.">
+                        </div>
+
+                        <button type="submit" name="save_smtp_settings" class="btn btn-primary" style="width:100%;">
+                            <i data-lucide="save"></i>
+                            Salvar Configurações SMTP
+                        </button>
+                    </form>
+
+                    <div>
+                        <div style="background: rgba(124, 58, 237, 0.08); border: 1px solid rgba(124, 58, 237, 0.25); border-radius: 14px; padding: 18px; margin-bottom: 20px; font-size: 13.5px; line-height: 1.6; color: var(--text-sub);">
+                            <strong style="color:#fff; display:block; margin-bottom:6px;">O que muda com o SMTP ativo:</strong>
+                            1. Após cada pagamento aprovado (PIX, Cartão ou Webhook), o cliente recebe automaticamente por e-mail a chave, o link do <code style="color:#c4b5fd;">postfacil-ia.zip</code> e o tutorial.<br>
+                            2. Quem abrir um link <code style="color:#c4b5fd;">?order=...</code> em outro aparelho/sessão precisa confirmar o e-mail e um <strong>código de 6 dígitos</strong> antes de ver a chave ou baixar o plugin.<br>
+                            <span style="display:block; margin-top:8px; font-size:12px;">Dica: use autenticação obrigatória com o remetente (<code style="color:#c4b5fd;">From</code>) igual ao usuário SMTP.</span>
+                        </div>
+
+                        <form method="POST" style="background: rgba(255,255,255,0.02); border: 1px solid var(--card-border); border-radius: 14px; padding: 18px;">
+                            <div class="form-group" style="margin-bottom: 14px;">
+                                <label for="smtp_test_email">Testar Envio Real (Destino)</label>
+                                <input type="email" id="smtp_test_email" name="smtp_test_email" value="<?php echo esc_html( $smtp_cfg['user'] ); ?>" placeholder="seu-email@exemplo.com" required>
+                            </div>
+                            <button type="submit" name="test_smtp_settings" class="btn btn-secondary" style="width:100%;" <?php echo $smtp_ready ? '' : 'disabled title="Salve Host, Porta, Usuário e Senha SMTP antes de testar"'; ?>>
+                                <i data-lucide="send"></i>
+                                Enviar E-mail de Teste
+                            </button>
+                        </form>
                     </div>
                 </div>
             </div>

@@ -15,6 +15,7 @@ header( 'Expires: 0' );
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../db.php';
 require_once __DIR__ . '/../mercadopago.php';
+require_once __DIR__ . '/../mailer.php';
 
 $payload_raw = file_get_contents( 'php://input' );
 $data        = json_decode( (string) $payload_raw, true );
@@ -109,6 +110,7 @@ try {
             $is_sub  = str_starts_with( (string) ( $license['asaas_subscription_id'] ?? '' ), 'MP-SUB-' );
             $base_dt = $is_sub ? ( $info['date_approved'] ?: null ) : null;
             activate_license_record( $db, $license, 'MP-PAY-' . $resource_id, null, $base_dt );
+            wpaip_deliver_license_email_once( $db, $license, 'MP-PAY-' . $resource_id, wpaip_server_base_url(), $is_sub );
         } elseif ( $norm === 'FAILED' ) {
             $db->prepare( "UPDATE licenses SET status = 'SUSPENDED' WHERE id = ?" )->execute( [ $license['id'] ] );
             $license['status'] = 'SUSPENDED';
@@ -149,6 +151,7 @@ try {
         $norm = MercadoPagoClient::normalize_payment_status( $auth['payment_status'] );
         if ( $norm === 'PAID' ) {
             activate_license_record( $db, $license, 'MP-AUTH-' . $resource_id, null, $auth['debit_date'] ?: null );
+            wpaip_deliver_license_email_once( $db, $license, 'MP-AUTH-' . $resource_id, wpaip_server_base_url(), true );
         } elseif ( $norm === 'FAILED' ) {
             $db->prepare( "UPDATE licenses SET status = 'SUSPENDED' WHERE id = ?" )->execute( [ $license['id'] ] );
             $license['status'] = 'SUSPENDED';
@@ -189,6 +192,7 @@ try {
         $st = $sub['status'];
         if ( $st === 'authorized' && $license['status'] !== 'ACTIVE' ) {
             activate_license_record( $db, $license, 'MP-SUB-' . $resource_id, null, $sub['date_created'] ?: null );
+            wpaip_deliver_license_email_once( $db, $license, 'MP-SUB-' . $resource_id, wpaip_server_base_url(), false );
         } elseif ( $st === 'paused' ) {
             $db->prepare( "UPDATE licenses SET status = 'SUSPENDED' WHERE id = ?" )->execute( [ $license['id'] ] );
             $license['status'] = 'SUSPENDED';

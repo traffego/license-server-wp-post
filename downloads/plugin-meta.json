@@ -1,0 +1,12 @@
+{
+    "slug":  "postfacil-ia",
+    "name":  "WP AI Publisher",
+    "version":  "1.0.3",
+    "requires":  "6.0",
+    "tested":  "6.8",
+    "requires_php":  "8.1",
+    "author":  "JÃ´nathas Quintanilha (GarrÃ©)",
+    "description":  "AutomaÃ§Ã£o inteligente de criaÃ§Ã£o e agendamento de posts com texto e imagens gerados por IA.",
+    "changelog_html":  "\u003ch4\u003eVersÃ£o 1.0.3\u003c/h4\u003e\u003cul\u003e\u003cli\u003eAtualizaÃ§Ã£o nativa pelo painel Plugins do WordPress conectada ao servidor de licenÃ§as.\u003c/li\u003e\u003cli\u003eSuporte atualizado para os modelos atuais OpenAI, Gemini, Claude, DeepSeek e imagens.\u003c/li\u003e\u003c/ul\u003e\u003ch4\u003eVersÃ£o 1.0.0\u003c/h4\u003e\u003cul\u003e\u003cli\u003eLanÃ§amento inicial.\u003c/li\u003e\u003c/ul\u003e",
+    "last_updated":  "2026-12-18 20:21:35"
+}

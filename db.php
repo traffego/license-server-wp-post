@@ -45,6 +45,7 @@ try {
             `asaas_customer_id` VARCHAR(100) DEFAULT NULL,
             `asaas_subscription_id` VARCHAR(100) DEFAULT NULL,
             `last_credited_ref` VARCHAR(150) DEFAULT NULL,
+            `last_emailed_ref` VARCHAR(150) DEFAULT NULL,
             `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB;
@@ -65,6 +66,9 @@ try {
     } catch ( Exception $e ) {}
     try {
         $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `last_credited_ref` VARCHAR(150) DEFAULT NULL;" );
+    } catch ( Exception $e ) {}
+    try {
+        $pdo->exec( "ALTER TABLE `licenses` ADD COLUMN `last_emailed_ref` VARCHAR(150) DEFAULT NULL;" );
     } catch ( Exception $e ) {}
     
     // 3. Criar tabela 'activations' se não existir
@@ -115,6 +119,12 @@ try {
         'mercadopago_public_key'     => '',
         'mercadopago_access_token'   => '',
         'mercadopago_webhook_secret' => '',
+        'smtp_host'                  => '',
+        'smtp_port'                  => '465',
+        'smtp_encryption'            => 'ssl',
+        'smtp_user'                  => '',
+        'smtp_pass'                  => '',
+        'smtp_from_name'             => 'Post Fácil I.A.',
     ];
     foreach ( $defaults as $key => $val ) {
         $stmt = $pdo->prepare( "INSERT IGNORE INTO settings (key_name, key_value) VALUES (?, ?)" );
@@ -361,6 +371,39 @@ function wpaip_verify_order_token( string $token ): ?string {
         return null;
     }
     return $raw;
+}
+
+/**
+ * Mascara um e-mail para exibição parcial (ex.: li***@empresa.com.br).
+ */
+function wpaip_mask_email( string $email ): string {
+    $parts = explode( '@', trim( $email ), 2 );
+    if ( count( $parts ) !== 2 ) {
+        return '***';
+    }
+    [ $local, $domain ] = $parts;
+    $visible = mb_substr( $local, 0, min( 2, mb_strlen( $local ) ) );
+    return $visible . '***@' . $domain;
+}
+
+/**
+ * Retorna a URL base pública da raiz do servidor de licenças (removendo /api ou /install).
+ */
+function wpaip_server_base_url(): string {
+    $is_https = ( ! empty( $_SERVER['HTTPS'] ) && $_SERVER['HTTPS'] !== 'off' )
+        || ( ( $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '' ) === 'https' );
+    $scheme   = $is_https ? 'https' : 'http';
+    $host     = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    $dir      = rtrim( dirname( $_SERVER['SCRIPT_NAME'] ?? $_SERVER['REQUEST_URI'] ?? '' ), '/\\' );
+
+    foreach ( [ '/api', '/install', '/lp' ] as $sub ) {
+        if ( str_ends_with( $dir, $sub ) ) {
+            $dir = substr( $dir, 0, -strlen( $sub ) );
+            break;
+        }
+    }
+
+    return $scheme . '://' . $host . rtrim( $dir, '/' );
 }
 
 /**
