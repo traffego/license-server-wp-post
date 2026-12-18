@@ -45,6 +45,9 @@ if ( $first_plan && (int) ( $first_plan['duration_days'] ?? 0 ) > 0 ) {
 function wpaip_lp_h( string $value ): string {
     return htmlspecialchars( $value, ENT_QUOTES, 'UTF-8' );
 }
+
+$css_ver = file_exists( __DIR__ . '/style.css' ) ? (string) filemtime( __DIR__ . '/style.css' ) : '1';
+$js_ver  = file_exists( __DIR__ . '/app.js' ) ? (string) filemtime( __DIR__ . '/app.js' ) : '1';
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -56,7 +59,7 @@ function wpaip_lp_h( string $value ): string {
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=<?php echo wpaip_lp_h( $css_ver ); ?>" />
 </head>
 <body>
 
@@ -540,6 +543,6 @@ function wpaip_lp_h( string $value ): string {
     </div>
   </footer>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=<?php echo wpaip_lp_h( $js_ver ); ?>"></script>
 </body>
 </html>
