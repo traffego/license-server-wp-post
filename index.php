@@ -169,22 +169,7 @@ if ( ! $authenticated ) {
                 <button type="submit" name="login">Entrar</button>
             </form>
         </div>
-        <script>
-        lucide.createIcons();
-        function copyOrderUrl(btn) {
-            var path = btn.getAttribute('data-order-path');
-            if (!path) return;
-            var fullUrl = new URL(path, window.location.href).href;
-            navigator.clipboard.writeText(fullUrl).then(function () {
-                var oldHtml = btn.innerHTML;
-                btn.textContent = 'Copiado!';
-                setTimeout(function () {
-                    btn.innerHTML = oldHtml;
-                    lucide.createIcons();
-                }, 1500);
-            });
-        }
-    </script>
+        <script>lucide.createIcons();</script>
     </body>
     </html>
     <?php
@@ -195,8 +180,60 @@ if ( ! $authenticated ) {
 $db   = get_db_connection();
 $view = $_GET['view'] ?? 'licenses';
 
+if ( empty( $_SESSION['wpaip_admin_csrf'] ) ) {
+    $_SESSION['wpaip_admin_csrf'] = bin2hex( random_bytes( 32 ) );
+}
+
+// ── Exportar assinaturas em JSON (antes de qualquer saída HTML) ────────────────
+if ( isset( $_GET['export_licenses'] ) ) {
+    $payload  = export_licenses_payload( $db );
+    $filename = 'assinaturas-postfacil-' . date( 'Y-m-d_His' ) . '.json';
+
+    if ( ob_get_level() ) {
+        ob_end_clean();
+    }
+    header( 'Content-Type: application/json; charset=utf-8' );
+    header( 'Content-Disposition: attachment; filename="' . $filename . '"' );
+    header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
+    echo json_encode( $payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
+    exit;
+}
+
 $message = '';
 $error   = '';
+
+// ── Importar assinaturas de arquivo JSON ──────────────────────────────────────
+if ( isset( $_POST['import_licenses'] ) ) {
+    $csrf = (string) ( $_POST['csrf_token'] ?? '' );
+    $mode = ( ( $_POST['duplicate_mode'] ?? 'upsert' ) === 'skip' ) ? 'skip' : 'upsert';
+
+    if ( ! hash_equals( $_SESSION['wpaip_admin_csrf'], $csrf ) ) {
+        $error = 'Sessão expirada ao importar arquivo. Tente novamente.';
+    } elseif ( empty( $_FILES['import_file'] ) || ( $_FILES['import_file']['error'] ?? UPLOAD_ERR_NO_FILE ) !== UPLOAD_ERR_OK ) {
+        $error = 'Selecione um arquivo JSON válido para importar.';
+    } elseif ( (int) ( $_FILES['import_file']['size'] ?? 0 ) > 5 * 1024 * 1024 ) {
+        $error = 'Arquivo muito grande (limite máximo de 5 MB).';
+    } else {
+        $raw_json = file_get_contents( $_FILES['import_file']['tmp_name'] );
+        $decoded  = json_decode( (string) $raw_json, true );
+        if ( ! is_array( $decoded ) ) {
+            $error = 'Não foi possível ler o JSON enviado. Verifique se o arquivo foi exportado pelo painel.';
+        } else {
+            try {
+                $stats   = import_licenses_payload( $db, $decoded, $mode );
+                $message = sprintf(
+                    'Importação concluída: <strong>%d</strong> inserida(s), <strong>%d</strong> atualizada(s), <strong>%d</strong> ignorada(s) e <strong>%d</strong> domínio(s) restaurado(s).',
+                    $stats['inserted'],
+                    $stats['updated'],
+                    $stats['skipped'],
+                    $stats['activations']
+                );
+            } catch ( Throwable $e ) {
+                $error = 'Erro ao importar assinaturas: ' . esc_html( $e->getMessage() );
+            }
+        }
+    }
+}
 
 // ── Handlers de Licença ───────────────────────────────────────────────────────
 if ( isset( $_POST['create_license'] ) ) {
@@ -732,15 +769,64 @@ function esc_html( $str ) {
 
         <?php else: ?>
             <!-- ── PÁGINA 1: GERENCIAMENTO DE LICENÇAS (PADRÃO) ────────────────── -->
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; gap: 12px; flex-wrap: wrap;">
                 <div class="page-title" style="margin-bottom: 0;">
                     <i data-lucide="key" style="color: var(--accent);"></i>
                     Gerenciamento de Licenças
                 </div>
-                <button class="btn btn-primary" onclick="document.getElementById('modal-create').style.display='block';">
-                    <i data-lucide="plus-circle"></i>
-                    Gerar Nova Licença
-                </button>
+                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                    <a href="index.php?view=licenses&export_licenses=1" class="btn btn-secondary">
+                        <i data-lucide="download"></i>
+                        Exportar
+                    </a>
+                    <button type="button" class="btn btn-secondary" onclick="document.getElementById('modal-import').style.display='flex';">
+                        <i data-lucide="upload"></i>
+                        Importar
+                    </button>
+                    <button type="button" class="btn btn-primary" onclick="document.getElementById('modal-create').style.display='block';">
+                        <i data-lucide="plus-circle"></i>
+                        Gerar Nova Licença
+                    </button>
+                </div>
+            </div>
+
+            <!-- Modal para Importar Assinaturas (.json) -->
+            <div id="modal-import" class="modal-backdrop" style="display: none;" onclick="if (event.target === this) this.style.display='none';">
+                <div class="modal-box">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px;">
+                        <h2 style="font-size: 20px; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 10px;">
+                            <i data-lucide="upload" style="color: var(--accent);"></i>
+                            Importar Assinaturas
+                        </h2>
+                        <button type="button" onclick="document.getElementById('modal-import').style.display='none';" style="background: none; border: none; color: var(--text-sub); font-size: 24px; cursor: pointer; padding: 2px 8px;">&times;</button>
+                    </div>
+                    <p style="font-size: 13px; color: var(--text-sub); margin-bottom: 18px; line-height: 1.5;">
+                        Envie um arquivo <code>.json</code> exportado pelo painel para restaurar assinaturas, datas de validade, referências do Mercado Pago e domínios ativos.
+                    </p>
+                    <form action="index.php?view=licenses" method="POST" enctype="multipart/form-data">
+                        <input type="hidden" name="csrf_token" value="<?php echo esc_html( $_SESSION['wpaip_admin_csrf'] ); ?>">
+                        <div class="form-group">
+                            <label for="import_file">Arquivo JSON de Assinaturas</label>
+                            <input type="file" name="import_file" id="import_file" accept=".json,application/json" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="duplicate_mode">Se a chave já existir no servidor</label>
+                            <select name="duplicate_mode" id="duplicate_mode">
+                                <option value="upsert">Atualizar dados existentes e adicionar domínios</option>
+                                <option value="skip">Ignorar chaves repetidas (só adicionar novas)</option>
+                            </select>
+                        </div>
+                        <div style="display: flex; gap: 12px; margin-top: 24px;">
+                            <button type="button" class="btn btn-secondary" style="flex: 1;" onclick="document.getElementById('modal-import').style.display='none';">
+                                Cancelar
+                            </button>
+                            <button type="submit" name="import_licenses" class="btn btn-primary" style="flex: 1;">
+                                <i data-lucide="check"></i>
+                                Importar Arquivo
+                            </button>
+                        </div>
+                    </form>
+                </div>
             </div>
 
             <!-- Card Modal/Form para Criar Licença -->

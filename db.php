@@ -362,3 +362,285 @@ function wpaip_verify_order_token( string $token ): ?string {
     }
     return $raw;
 }
+
+/**
+ * Normaliza um domínio (host lowercase, sem protocolo, caminho ou porta).
+ */
+function wpaip_normalize_domain( string $domain ): string {
+    $clean = strtolower( trim( $domain ) );
+    $clean = preg_replace( '/^https?:\/\//i', '', $clean );
+    $clean = explode( '/', (string) $clean )[0];
+    $clean = explode( ':', (string) $clean )[0];
+    return trim( $clean );
+}
+
+/**
+ * Normaliza uma string de data/hora para formato MySQL (Y-m-d H:i:s) ou null.
+ */
+function wpaip_normalize_datetime( mixed $value ): ?string {
+    $raw = trim( (string) ( $value ?? '' ) );
+    if ( $raw === '' || $raw === '0000-00-00 00:00:00' ) {
+        return null;
+    }
+    $ts = strtotime( $raw );
+    return $ts !== false ? date( 'Y-m-d H:i:s', $ts ) : null;
+}
+
+/**
+ * Valida e normaliza um item de assinatura para importação.
+ *
+ * @throws InvalidArgumentException Se campos obrigatórios estiverem ausentes ou inválidos.
+ */
+function wpaip_normalize_import_item( mixed $row, int $index ): array {
+    if ( ! is_array( $row ) ) {
+        throw new InvalidArgumentException( "Registro #{$index} inválido no JSON." );
+    }
+
+    $license_key  = trim( (string) ( $row['license_key'] ?? '' ) );
+    $client_email = trim( (string) ( $row['client_email'] ?? '' ) );
+    if ( $license_key === '' || $client_email === '' ) {
+        throw new InvalidArgumentException( "Registro #{$index} deve informar license_key e client_email." );
+    }
+
+    $status = strtoupper( trim( (string) ( $row['status'] ?? 'ACTIVE' ) ) );
+    if ( ! in_array( $status, [ 'ACTIVE', 'PENDING', 'SUSPENDED', 'EXPIRED' ], true ) ) {
+        throw new InvalidArgumentException( "Registro #{$index} possui status inválido: {$status}." );
+    }
+
+    $duration_raw  = $row['duration_days'] ?? null;
+    $duration_days = ( $duration_raw !== null && $duration_raw !== '' && (int) $duration_raw > 0 )
+        ? (int) $duration_raw
+        : null;
+
+    $gateway = trim( (string) ( $row['gateway'] ?? 'mercadopago' ) );
+    if ( $gateway === '' ) {
+        $gateway = 'mercadopago';
+    }
+
+    $nullable_str = static function ( string $key ) use ( $row ): ?string {
+        $val = trim( (string) ( $row[ $key ] ?? '' ) );
+        return $val !== '' ? $val : null;
+    };
+
+    $activations = [];
+    $seen_doms   = [];
+    foreach ( (array) ( $row['activations'] ?? [] ) as $act ) {
+        $dom_raw      = is_array( $act ) ? (string) ( $act['domain'] ?? '' ) : (string) $act;
+        $dom          = wpaip_normalize_domain( $dom_raw );
+        if ( $dom === '' || isset( $seen_doms[ $dom ] ) ) {
+            continue;
+        }
+        $seen_doms[ $dom ] = true;
+        $activations[]     = [
+            'domain'       => $dom,
+            'activated_at' => is_array( $act ) ? wpaip_normalize_datetime( $act['activated_at'] ?? null ) : null,
+        ];
+    }
+
+    return [
+        'license_key'           => $license_key,
+        'client_email'          => $client_email,
+        'status'                => $status,
+        'duration_days'         => $duration_days,
+        'expires_at'            => wpaip_normalize_datetime( $row['expires_at'] ?? null ),
+        'gateway'               => $gateway,
+        'gateway_reference_id'  => $nullable_str( 'gateway_reference_id' ),
+        'asaas_customer_id'     => $nullable_str( 'asaas_customer_id' ),
+        'asaas_subscription_id' => $nullable_str( 'asaas_subscription_id' ),
+        'last_credited_ref'     => $nullable_str( 'last_credited_ref' ),
+        'created_at'            => wpaip_normalize_datetime( $row['created_at'] ?? null ),
+        'activations'           => $activations,
+    ];
+}
+
+/**
+ * Exporta todas as assinaturas/licenças com seus respectivos domínios ativos.
+ */
+function export_licenses_payload( PDO $db ): array {
+    $rows = $db->query(
+        "SELECT id, license_key, client_email, status, duration_days, expires_at,
+                gateway, gateway_reference_id, asaas_customer_id, asaas_subscription_id,
+                last_credited_ref, created_at, updated_at
+         FROM licenses
+         ORDER BY id ASC"
+    )->fetchAll();
+
+    $act_rows = $db->query( "SELECT license_id, domain, activated_at FROM activations ORDER BY id ASC" )->fetchAll();
+    $by_lic   = [];
+    foreach ( $act_rows as $act ) {
+        $lid              = (int) $act['license_id'];
+        $by_lic[ $lid ][] = [
+            'domain'       => (string) $act['domain'],
+            'activated_at' => $act['activated_at'] !== null ? (string) $act['activated_at'] : null,
+        ];
+    }
+
+    $items = [];
+    foreach ( $rows as $row ) {
+        $lid     = (int) $row['id'];
+        $items[] = [
+            'license_key'           => (string) $row['license_key'],
+            'client_email'          => (string) $row['client_email'],
+            'status'                => (string) $row['status'],
+            'duration_days'         => $row['duration_days'] !== null ? (int) $row['duration_days'] : null,
+            'expires_at'            => $row['expires_at'] !== null ? (string) $row['expires_at'] : null,
+            'gateway'               => (string) $row['gateway'],
+            'gateway_reference_id'  => $row['gateway_reference_id'] !== null ? (string) $row['gateway_reference_id'] : null,
+            'asaas_customer_id'     => $row['asaas_customer_id'] !== null ? (string) $row['asaas_customer_id'] : null,
+            'asaas_subscription_id' => $row['asaas_subscription_id'] !== null ? (string) $row['asaas_subscription_id'] : null,
+            'last_credited_ref'     => $row['last_credited_ref'] !== null ? (string) $row['last_credited_ref'] : null,
+            'created_at'            => $row['created_at'] !== null ? (string) $row['created_at'] : null,
+            'updated_at'            => $row['updated_at'] !== null ? (string) $row['updated_at'] : null,
+            'activations'           => $by_lic[ $lid ] ?? [],
+        ];
+    }
+
+    return [
+        'format'      => 'wpaip-licenses-v1',
+        'exported_at' => gmdate( 'c' ),
+        'count'       => count( $items ),
+        'licenses'    => $items,
+    ];
+}
+
+/**
+ * Insere ativações de domínio para uma licença evitando duplicidade.
+ */
+function wpaip_restore_activations( PDO $db, int $license_id, array $activations ): int {
+    if ( empty( $activations ) ) {
+        return 0;
+    }
+
+    $stmt_chk = $db->prepare( "SELECT 1 FROM activations WHERE license_id = ? AND domain = ? LIMIT 1" );
+    $stmt_dt  = $db->prepare( "INSERT INTO activations (license_id, domain, activated_at) VALUES (?, ?, ?)" );
+    $stmt_now = $db->prepare( "INSERT INTO activations (license_id, domain) VALUES (?, ?)" );
+    $restored = 0;
+
+    foreach ( $activations as $act ) {
+        $stmt_chk->execute( [ $license_id, $act['domain'] ] );
+        if ( $stmt_chk->fetchColumn() ) {
+            continue;
+        }
+        if ( $act['activated_at'] !== null ) {
+            $stmt_dt->execute( [ $license_id, $act['domain'], $act['activated_at'] ] );
+        } else {
+            $stmt_now->execute( [ $license_id, $act['domain'] ] );
+        }
+        $restored++;
+    }
+
+    return $restored;
+}
+
+/**
+ * Importa assinaturas/licenças e seus domínios de forma transacional.
+ *
+ * @throws InvalidArgumentException|Throwable Se o formato for inválido ou ocorrer erro no banco.
+ */
+function import_licenses_payload( PDO $db, array $payload, string $mode = 'upsert' ): array {
+    $raw_list = isset( $payload['licenses'] ) && is_array( $payload['licenses'] )
+        ? $payload['licenses']
+        : ( array_is_list( $payload ) ? $payload : null );
+
+    if ( $raw_list === null ) {
+        throw new InvalidArgumentException( 'Arquivo JSON inválido: campo "licenses" não encontrado.' );
+    }
+    if ( empty( $raw_list ) ) {
+        throw new InvalidArgumentException( 'O arquivo enviado não contém nenhuma assinatura.' );
+    }
+
+    $normalized = [];
+    foreach ( array_values( $raw_list ) as $idx => $row ) {
+        $normalized[] = wpaip_normalize_import_item( $row, $idx + 1 );
+    }
+
+    $mode        = ( $mode === 'skip' ) ? 'skip' : 'upsert';
+    $started_tx  = ! $db->inTransaction();
+    $stats       = [ 'inserted' => 0, 'updated' => 0, 'skipped' => 0, 'activations' => 0 ];
+
+    $stmt_update = $db->prepare(
+        "UPDATE licenses
+         SET client_email = ?, status = ?, duration_days = ?, expires_at = ?,
+             gateway = ?, gateway_reference_id = ?, asaas_customer_id = ?,
+             asaas_subscription_id = ?, last_credited_ref = ?
+         WHERE id = ?"
+    );
+    $stmt_insert_dt = $db->prepare(
+        "INSERT INTO licenses (license_key, client_email, status, duration_days, expires_at,
+                               gateway, gateway_reference_id, asaas_customer_id,
+                               asaas_subscription_id, last_credited_ref, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    $stmt_insert_now = $db->prepare(
+        "INSERT INTO licenses (license_key, client_email, status, duration_days, expires_at,
+                               gateway, gateway_reference_id, asaas_customer_id,
+                               asaas_subscription_id, last_credited_ref)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+
+    if ( $started_tx ) {
+        $db->beginTransaction();
+    }
+
+    try {
+        foreach ( $normalized as $item ) {
+            $existing = find_license_by_key( $db, $item['license_key'] );
+
+            if ( $existing ) {
+                if ( $mode === 'skip' ) {
+                    $stats['skipped']++;
+                    continue;
+                }
+                $stmt_update->execute( [
+                    $item['client_email'],
+                    $item['status'],
+                    $item['duration_days'],
+                    $item['expires_at'],
+                    $item['gateway'],
+                    $item['gateway_reference_id'],
+                    $item['asaas_customer_id'],
+                    $item['asaas_subscription_id'],
+                    $item['last_credited_ref'],
+                    (int) $existing['id'],
+                ] );
+                $stats['updated']++;
+                $stats['activations'] += wpaip_restore_activations( $db, (int) $existing['id'], $item['activations'] );
+                continue;
+            }
+
+            $common = [
+                $item['license_key'],
+                $item['client_email'],
+                $item['status'],
+                $item['duration_days'],
+                $item['expires_at'],
+                $item['gateway'],
+                $item['gateway_reference_id'],
+                $item['asaas_customer_id'],
+                $item['asaas_subscription_id'],
+                $item['last_credited_ref'],
+            ];
+
+            if ( $item['created_at'] !== null ) {
+                $stmt_insert_dt->execute( array_merge( $common, [ $item['created_at'] ] ) );
+            } else {
+                $stmt_insert_now->execute( $common );
+            }
+
+            $new_id = (int) $db->lastInsertId();
+            $stats['inserted']++;
+            $stats['activations'] += wpaip_restore_activations( $db, $new_id, $item['activations'] );
+        }
+
+        if ( $started_tx ) {
+            $db->commit();
+        }
+    } catch ( Throwable $e ) {
+        if ( $started_tx && $db->inTransaction() ) {
+            $db->rollBack();
+        }
+        throw $e;
+    }
+
+    return $stats;
+}
