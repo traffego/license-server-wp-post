@@ -148,10 +148,14 @@ class MercadoPagoClient {
             ];
         }
 
+        // Margem de 35 min para respeitar com folga o mínimo de 30 min da API do MP contra desvios de relógio
+        $expires_at = ( new DateTimeImmutable( '+35 minutes', new DateTimeZone( 'America/Sao_Paulo' ) ) )->format( 'Y-m-d\TH:i:s.000P' );
+
         $payload = [
             'transaction_amount' => $amount,
             'description'        => substr( $description, 0, 255 ),
             'payment_method_id'  => 'pix',
+            'date_of_expiration' => $expires_at,
             'payer'              => $payer,
         ];
 

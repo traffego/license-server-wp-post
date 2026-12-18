@@ -271,6 +271,9 @@ class WpaipMailer {
       Tutorial de instalação e configuração das chaves de I.A.:<br>
       <a href="{$tut_h}" style="color:#a78bfa;">{$tut_h}</a>
     </p>
+    <p style="margin:0 0 14px;font-size:12px;color:#94a3b8;line-height:1.5;">
+      Observação: se receber algum e-mail atrasado do Mercado Pago pedindo o pagamento deste pedido, pode desconsiderar — sua licença já está liberada.
+    </p>
     <p style="margin:0;font-size:12px;color:#94a3b8;border-top:1px solid #2e264d;padding-top:14px;">
       Link do seu pedido: <a href="{$order_h}" style="color:#a78bfa;">Abrir pedido</a>
     </p>
@@ -283,7 +286,8 @@ HTML;
               . "Validade atual: {$expires_txt}\n\n"
               . "Baixar Plugin (.zip): {$download_url}\n"
               . "Tutorial de Instalação: {$tutorial_url}\n"
-              . "Link do pedido: {$order_url}\n";
+              . "Link do pedido: {$order_url}\n\n"
+              . "Observação: se receber algum e-mail atrasado do Mercado Pago pedindo pagamento deste pedido, pode desconsiderar.\n";
 
         return self::send( $to_email, $subject, $html, $text );
     }

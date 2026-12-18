@@ -1186,6 +1186,10 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
                     Aguardando confirmação automática do pagamento...
                 </div>
 
+                <p style="margin-top: 10px; font-size: 12px; color: var(--text-sub); line-height: 1.45;">
+                    Este PIX expira em cerca de 35 minutos. Após o pagamento, se o Mercado Pago enviar algum lembrete atrasado por e-mail, pode ignorar.
+                </p>
+
                 <div style="margin-top: 16px; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
                     <button type="button" class="btn-action-sec" style="width:auto; padding:9px 14px; font-size:12.5px;" onclick="copyOrderLink(this)">🔗 Copiar link deste pedido</button>
                     <a href="checkout.php" onclick="clearCheckoutDraft()" class="btn-action-sec" style="width:auto; padding:9px 14px; font-size:12.5px;">Nova compra</a>
@@ -1218,6 +1222,10 @@ if ( $prefill_plan_id > 0 && ! empty( $plans ) ) {
                     2. No WordPress, acesse <strong>Plugins &gt; Adicionar novo &gt; Enviar plugin</strong> e ative.<br>
                     3. Abra <strong>POST FÁCIL</strong> no menu, cole sua chave e conecte uma API (Gemini, OpenAI, Claude, DeepSeek ou Cloudflare).
                 </div>
+
+                <p style="margin-top: 12px; font-size: 11.5px; color: var(--text-sub); line-height: 1.45;">
+                    Obs.: caso receba algum e-mail atrasado do Mercado Pago pedindo pagamento após esta confirmação, pode desconsiderar.
+                </p>
 
                 <div style="margin-top: 14px;">
                     <a href="checkout.php" onclick="clearCheckoutDraft()" style="font-size:12.5px; color:var(--text-sub); text-decoration:underline;">Fazer uma nova compra</a>
